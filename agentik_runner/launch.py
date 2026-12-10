@@ -128,6 +128,10 @@ class Launch:
 def resolve_plugin(name: str) -> Path | None:
     # Names first (the plain name, the agentik-* name, then the old), each searched in every
     # folder, so an old checkout never beats a new one in a later folder (ruling 8).
+    # No name, `.` or `..` (alone or as the last part) names a plugin: each would give a
+    # search folder or its parent.
+    if name.rstrip(os.sep).rsplit(os.sep, 1)[-1] in ("", ".", ".."):
+        raise LaunchError(f"plugin {name!r}: not a plugin's name (empty, '.' or '..')")
     candidates = [name, *PLUGIN_ALIASES.get(name, ())]
     search = plugin_search()
     for cand in candidates:

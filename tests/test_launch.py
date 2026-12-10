@@ -261,6 +261,24 @@ class ResolvePlugin(Base):
                 self.assertIn(repr(name), str(cm.exception))
 
 
+    def test_n3_no_name_dot_or_dotdot(self):
+        # review 1 of M2, N3: '' resolved to the first search folder itself, '..' to its parent
+        (self.code / "sub").mkdir()
+        for name in ("", ".", "..", "sub/.", "sub/..", "~/..", "./", "../"):
+            with self.subTest(name=name):
+                with self.assertRaises(launch.LaunchError) as cm:
+                    launch.resolve_plugin(name)
+                self.assertIn(repr(name), str(cm.exception))
+                with self.assertRaises(launch.LaunchError):
+                    launch.build(Cfg(plugins=[name]))
+        # a dot inside a name, or a trailing slash, is still a name
+        (self.code / ".hidden").mkdir()
+        (self.code / "a..b").mkdir()
+        self.assertEqual(launch.resolve_plugin(".hidden"), self.code / ".hidden")
+        self.assertEqual(launch.resolve_plugin("a..b"), self.code / "a..b")
+        self.assertEqual(launch.resolve_plugin(str(self.code / "sub") + "/"), self.code / "sub")
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}
