@@ -99,8 +99,17 @@ class Makefiles(unittest.TestCase):
                      "stamp := x"):
             with self.subTest(line=line):
                 tree = self.tree({"Makefile": line + "\n"})
-                self.assertFalse(land.has_target(tree, "stamp"))
+                self.assertFalse(land.has_target(tree, "stamp", rules_only=True))
                 self.assertFalse(land.stamps(tree))
+
+    def test_an_assignment_is_still_a_target_for_every_other_caller(self):
+        """M6-R3b (B2): the assignment rule is the stamp's alone; the hygiene road and
+        session's publish read `hygiene:=x` as a target, as at the core's main."""
+        for line in ("hygiene:=x", "hygiene::=x", "hygiene:::=x"):
+            with self.subTest(line=line):
+                tree = self.tree({"Makefile": ".PHONY: check hygiene\n" + line + "\n"})
+                self.assertTrue(land.has_target(tree, "hygiene"))
+                self.assertFalse(land.has_target(tree, "hygiene", rules_only=True))
 
     def test_a_rule_is_a_target(self):
         for line in ("stamp:", "stamp: dep", "stamp:dep", "stamp:: dep"):
