@@ -702,7 +702,8 @@ MAKEFILES_READ = ("GNUmakefile", "makefile", "Makefile")   # make's own order (l
 
 def has_target(tree, name, files=MAKEFILES_READ):
     """R1: the makefile make reads in the tree, the first of `files` there, holds a line that
-    opens `<name>:`; read, no recipe run."""
+    opens `<name>:` and is no variable assignment (`:=`, `::=`, `:::=`, F10); read, no recipe
+    run. `stamps` reads through it too, so both take the same makefile."""
     for base in files:
         path = os.path.join(tree, base)
         if os.path.exists(path):
@@ -711,7 +712,8 @@ def has_target(tree, name, files=MAKEFILES_READ):
         return False
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            return any(line.startswith(name + ":") for line in fh)
+            return any(line.startswith(name + ":")
+                       and not line[len(name) + 1:].startswith(("=", ":=", "::=")) for line in fh)
     except OSError:
         return False
 
@@ -778,8 +780,9 @@ def unscanned(tree, span):
 # line a landing derives, then the stamp, each as one commit closing with the trailer.
 
 def stamps(tree):
-    """R1: the worktree's Makefile holds a line that opens `stamp:` (the pin's read, kept)."""
-    return has_target(tree, "stamp", ("Makefile",))
+    """R1: the makefile make reads in the worktree has a `stamp` target (F10: by has_target's
+    order, no longer `Makefile` alone)."""
+    return has_target(tree, "stamp")
 
 
 def git_bytes(cwd, *args):

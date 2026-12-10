@@ -2,7 +2,10 @@
 test red at the commit before it, a test-only ruling's red under a break never committed."""
 
 import io
+import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -68,6 +71,41 @@ class SettleBound(unittest.TestCase):
         self.assertEqual(child.calls, [("wait", 1), ("terminate",), ("wait", 1), ("kill",),
                                        ("wait", 2)])
         self.assertEqual(err.getvalue(), "")
+
+
+class Makefiles(unittest.TestCase):
+    """M6-R3 (F10): `stamps()` reads the makefile make reads, as `has_target` does, and a
+    variable assignment is no target."""
+
+    def tree(self, files):
+        d = tempfile.mkdtemp(prefix="m6-make-")
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        return d
+
+    def test_a_gnumakefile_s_stamp_target_stamps(self):
+        self.assertTrue(land.stamps(self.tree({"GNUmakefile": "stamp:\n\techo hi\n"})))
+
+    def test_the_makefile_make_reads_first_decides(self):
+        tree = self.tree({"GNUmakefile": "check:\n", "Makefile": "stamp:\n"})
+        self.assertFalse(land.stamps(tree))
+
+    def test_an_assignment_is_no_target(self):
+        for line in ("stamp:=x", "stamp::=x", "stamp:::=x", "stamp ?= x", "stamp = x",
+                     "stamp := x"):
+            with self.subTest(line=line):
+                tree = self.tree({"Makefile": line + "\n"})
+                self.assertFalse(land.has_target(tree, "stamp"))
+                self.assertFalse(land.stamps(tree))
+
+    def test_a_rule_is_a_target(self):
+        for line in ("stamp:", "stamp: dep", "stamp:dep", "stamp:: dep"):
+            with self.subTest(line=line):
+                tree = self.tree({"Makefile": line + "\n"})
+                self.assertTrue(land.has_target(tree, "stamp"))
+                self.assertTrue(land.stamps(tree))
 
 
 if __name__ == "__main__":
