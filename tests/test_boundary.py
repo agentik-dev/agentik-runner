@@ -2,7 +2,9 @@
 
 Every module under agentik_runner/ is parsed and its AST walked whole, so an import
 inside a function, a class or a conditional counts as much as one at the top, and so
-does a literal ``__import__("x")`` or ``importlib.import_module("x")``. No file under
+does a literal ``__import__("x")``, ``importlib.import_module("x")``, ``runpy.run_module``,
+``runpy.run_path``, ``pkgutil.resolve_name`` or ``importlib.util.find_spec``; a name that is
+no literal in any of them counts as ``<computed>``. No file under
 agentik_runner/ names the session plugin's package. The checks run on a folder, so the
 tests below prove each form is caught on probe modules made in a temp copy.
 """
@@ -94,10 +96,14 @@ def imported(tree, package):
     the package root gives '<above ...>', a dynamic one whose name is not a literal
     '<computed>', exec and eval '<exec>' and '<eval>'."""
     above = "<above %s>" % OWN
-    loaders = {"__import__", "import_module"}
+    # each loader by its own name, and by the alias a `from <module> import` gives it
+    known = {"importlib": ("import_module", "__import__"), "builtins": ("__import__",),
+             "runpy": ("run_module", "run_path"), "pkgutil": ("resolve_name",),
+             "importlib.util": ("find_spec",)}
+    loaders = {"__import__"} | {n for names in known.values() for n in names}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
-            loaders |= {a.asname or a.name for a in node.names if a.name in ("import_module", "__import__")}
+        if isinstance(node, ast.ImportFrom) and node.module in known:
+            loaders |= {a.asname or a.name for a in node.names if a.name in known[node.module]}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -122,7 +128,7 @@ def imported(tree, package):
             if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
                 yield node.lineno, "<computed>"
                 continue
-            text = arg.value
+            text = arg.value.split(":")[0]  # resolve_name's 'module:attribute'
             dots = len(text) - len(text.lstrip("."))
             if not dots:
                 yield node.lineno, text
@@ -135,10 +141,11 @@ def imported(tree, package):
                 yield node.lineno, "<computed>"
 
 
-# An environment variable's name in capitals, the package's name then `_<NAME>`
-# (CLAUDE_SESSION_DEPTH and its kin, which the launch reads and sets), is an interface the
-# session plugin shares, not its package: it is masked before the check.
-ENV_NAME = re.compile(r"\b" + SESSION_PACKAGE.upper() + r"_[A-Z0-9_]+\b")
+# The four environment variables the launch reads and sets, the package's name in capitals
+# then `_DEPTH`, `_MAX_TURNS`, `_MODEL` or `_CONFIG`, are an interface the session plugin
+# shares, not its package: each is masked before the check, by its whole name and no other
+# (review 1 of M2, F1: a wider mask let a name cut from a capitals word through).
+ENV_NAME = re.compile(r"\b" + SESSION_PACKAGE.upper() + r"_(?:DEPTH|MAX_TURNS|MODEL|CONFIG)\b")
 
 
 def spells_session(text):
@@ -245,12 +252,50 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(found, ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
 
     def test_an_environment_name_is_no_package_name(self):
-        env = SESSION_PACKAGE.upper() + "_DEPTH"
-        self.assertEqual(self.probe("VAR = %r\nSCRUB = (%r,)\n" % (env, env + "_2")), [])
-        for text in ("X = %r\n" % SESSION_PACKAGE.upper(), "X = '%s.depth'\n" % SESSION_PACKAGE,
-                     "X = '%s_depth'\n" % SESSION_PACKAGE):
+        up = SESSION_PACKAGE.upper()
+        self.assertEqual(self.probe("A = %r\nB = (%r, %r)\nC = {%r: 1}\n" % (
+            up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG")), [])
+        # only those four, by whole name: any other capitals word of the package's name counts
+        for text in ("X = %r\n" % up, "X = '%s.depth'\n" % SESSION_PACKAGE,
+                     "X = '%s_depth'\n" % SESSION_PACKAGE, "X = %r\n" % (up + "_DEPTH_2"),
+                     "X = %r\n" % (up + "_CLI"), "X = %r\n" % (up + "_X"), "X = %r\n" % (up + "__")):
             with self.subTest(text=text):
                 self.assertEqual(self.probe(text), ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
+
+    def test_a_name_derived_from_a_capitals_word(self):
+        # review 1 of M2, F1: each loader the scan did not know, over a name cut from a
+        # capitals word; the name check is what catches them
+        derived = "%r.lower()[:14]" % (SESSION_PACKAGE.upper() + "_CLI")
+        names = "names %s" % SESSION_PACKAGE
+        for text in ("import runpy\nrunpy.run_module(%s + '.cli', run_name='x')\n" % derived,
+                     "import importlib.util\nS = importlib.util.find_spec(%s)\n" % derived,
+                     "import sys\nM = sys.modules[%s]\n" % derived,
+                     "import sys\nM = sys.modules.get(%s)\n" % derived,
+                     "import pkgutil\nL = pkgutil.resolve_name(%s + '.cli:main')\n" % derived):
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertIn("%s/probe.py:2: %s" % (OWN, names), found)
+
+    def test_the_other_loaders_with_a_computed_name(self):
+        for text in ("import runpy\nname = 'x'\nrunpy.run_module(name)\n",
+                     "import runpy\nname = 'x'\nrunpy.run_path(name)\n",
+                     "from runpy import run_module as rm\nname = 'x'\nrm(name)\n",
+                     "import pkgutil\nname = 'x'\npkgutil.resolve_name(name)\n",
+                     "from pkgutil import resolve_name\nname = 'x'\nresolve_name(name)\n",
+                     "import importlib.util\nname = 'x'\nimportlib.util.find_spec(name)\n",
+                     "from importlib.util import find_spec\nname = 'x'\nfind_spec(name)\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.probe(text), ["%s/probe.py:3: imports <computed>" % OWN])
+
+    def test_the_other_loaders_with_a_literal_name(self):
+        for text in ("import runpy\nrunpy.run_module('yaml')\n",
+                     "import pkgutil\npkgutil.resolve_name('yaml.loader:Loader')\n",
+                     "import importlib.util\nimportlib.util.find_spec('yaml')\n"):
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].startswith("%s/probe.py:2: imports yaml" % OWN), found)
+        self.assertEqual(self.probe("import pkgutil\npkgutil.resolve_name('json:loads')\n"), [])
 
     def test_the_session_name_in_a_data_file(self):
         self.assertEqual(self.probe("%s\n" % SESSION_PACKAGE, name="notes.txt"),
