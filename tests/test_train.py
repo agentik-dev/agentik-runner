@@ -39,8 +39,8 @@ class TwoCars(unittest.TestCase):
         p = self.run_train(one, two)
         main = s.main_head()
         self.assertEqual((p.returncode, p.stdout), (0, (
-            "land repo: ok %s, main readied, check None\n"
-            "land repo: ok %s, main readied, check None\n"
+            "land repo: ok %s, main readied\n"     # M5f-R4 (F7): no id, no `, check None`
+            "land repo: ok %s, main readied\n"
             "train repo: ok %s, 2 cars, check None\n") % (one, two, main)))
         self.assertIn("land-step: check: make check in %s" % s.repo, p.stderr)
         self.assertEqual([s.git(s.repo, "rev-parse", "main^2"),

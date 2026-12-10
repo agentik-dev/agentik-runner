@@ -310,7 +310,8 @@ def cleanup(repo, car, name, gid):
         raise land.Red("branch", code, car.branch + " stays")
     copy = ", as %s%s" % (car.copy, car.plugin and ", plugin " + car.plugin) \
         if car.copy != car.full else ""
-    print("land %s: ok %s, main readied%s, check %s" % (name, car.sha, copy, gid), flush=True)
+    print("land %s: ok %s, main readied%s%s" % (name, car.sha, copy,
+                                                ", check %s" % gid if gid else ""), flush=True)
 
 
 def main_at(repo):
