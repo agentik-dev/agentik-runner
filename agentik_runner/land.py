@@ -1233,9 +1233,14 @@ def branch_floor(cwd, head, ours, plan):
 def do_stamp(tree, branch, given, base, floor=""):
     """R5: `make stamp` against main's commit as read; its lines as one commit, or none. With
     `floor` (rows n610 and n621, branch_floor's) the stamp is given that version as
-    STAMP_VERSION."""
+    STAMP_VERSION; the note says the branch's version is kept where `floor` is the branch's own
+    (row n610, above main's), and says the version given where the landing gives a new one."""
     at("stamp")
-    note("stamp: make stamp in " + tree + (", STAMP_VERSION %s given" % floor if floor else ""))
+    if floor and floor == version_of(lines_of(blob_at(tree, given, MANIFEST))):
+        said = ", the branch's version %s kept" % floor
+    else:
+        said = ", STAMP_VERSION %s given" % floor if floor else ""
+    note("stamp: make stamp in " + tree + said)
     before = read(tree, "rev-parse", "-q", "--verify", "HEAD")[1]
     try:
         code = run(tree, "make", "stamp", "STAMP_BASE=" + base,

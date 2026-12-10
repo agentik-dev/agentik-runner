@@ -169,6 +169,23 @@ class BelowVersion(unittest.TestCase):
                           for rev in ("main^1", "main")],
                          [manifest("0.1.2").strip(), manifest("0.1.3").strip()])
 
+    def test_the_stamp_note_s_words(self):
+        # M5f-R6c (review 1, note 3): above main's, the branch's version kept, as at M5's base;
+        # below, the version the landing gives
+        for version, files, words, lands in (
+                ("0.2.0", {MANIFEST: manifest("0.2.0"), "d.txt": "doc\n"},
+                 ", the branch's version 0.2.0 kept", "0.2.0"),
+                ("0.1.0", {"d.txt": "doc\n"}, ", STAMP_VERSION 0.1.2 given", "0.1.2")):
+            with self.subTest(branch=version):
+                s = below()
+                self.addCleanup(s.close)
+                s.commit(s.repo, "main's own step", {MANIFEST: manifest("0.1.1")})
+                p = s.land(s.work(files))
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("land-step: stamp: make stamp in %s%s\n" % (s.tree, words), p.stderr)
+                self.assertEqual(s.git(s.repo, "show", "main:" + MANIFEST),
+                                 manifest(lands).strip())
+
 
 class PlainKept(unittest.TestCase):
     """M5f-R8 (M4-N3): the seam's `kept` takes a keyword `main=True`; the plain object returns
