@@ -8,6 +8,7 @@ tests below prove each form is caught on probe modules made in a temp copy.
 """
 
 import ast
+import importlib.util
 import os
 import shutil
 import sys
@@ -42,7 +43,7 @@ hmac html http idlelib imaplib imghdr imp importlib inspect io ipaddress itertoo
 json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math
 mimetypes mmap modulefinder msilib msvcrt multiprocessing netrc nis nntplib nt
 ntpath nturl2path numbers opcode operator optparse os ossaudiodev parser pathlib pdb
-peg_parser pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath
+_peg_parser pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath
 pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue quopri
 random re readline reprlib resource rlcompleter runpy sched secrets select selectors
 shelve shlex shutil signal site smtpd smtplib sndhdr socket socketserver spwd sqlite3
@@ -52,6 +53,18 @@ tempfile termios textwrap this threading time timeit tkinter token tokenize trac
 traceback tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib
 uu uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib xml
 xmlrpc xxsubtype zipapp zipfile zipimport zlib zoneinfo
+""".split())
+
+
+# Names of the 3.9 list that a 3.9 on macOS lacks: Windows' and Linux's modules, and the
+# IDLE package, which the command-line tools' Python does not ship.
+NOT_HERE_39 = frozenset("""
+_gdbm _msi _overlapped _winapi idlelib msilib msvcrt nt ossaudiodev spwd winreg winsound
+""".split())
+# Names of the 3.9 list that later Pythons removed.
+REMOVED_SINCE_39 = frozenset("""
+_bootlocale _bootsubprocess _peg_parser _sha256 _sha512 _xxsubinterpreters asynchat asyncore
+binhex distutils formatter imp parser smtpd symbol xxsubtype
 """.split())
 
 
@@ -116,8 +129,14 @@ class BoundaryTest(unittest.TestCase):
     def test_fixed_list_on_the_floor(self):
         if hasattr(sys, "stdlib_module_names"):
             self.assertTrue({"os", "subprocess", "json", "typing"} <= stdlib_names())
+            # Every name the 3.9 list holds is a standard module here, or one removed since 3.9.
+            self.assertEqual(sorted(STDLIB_39 - sys.stdlib_module_names - REMOVED_SINCE_39), [])
         else:
             self.assertIs(stdlib_names(), STDLIB_39)
+            # Every name the list holds exists on this interpreter, or belongs to another platform.
+            missing = sorted(n for n in STDLIB_39 - NOT_HERE_39 if n not in sys.builtin_module_names
+                             and importlib.util.find_spec(n) is None)
+            self.assertEqual(missing, [])
 
 
 class ProbeTest(unittest.TestCase):
