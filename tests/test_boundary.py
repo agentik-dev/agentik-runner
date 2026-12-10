@@ -107,6 +107,12 @@ def loader_names(tree):
     return loaders
 
 
+def path_loader_names(tree):
+    """run_path and its aliases: their argument is a path, never a module's name."""
+    return {"run_path"} | {a.asname or a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                           and node.module == "runpy" for a in node.names if a.name == "run_path"}
+
+
 def call_name(node):
     f = node.func
     return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
@@ -119,6 +125,7 @@ def imported(tree, package):
     '<computed>', exec and eval '<exec>' and '<eval>'."""
     above = "<above %s>" % OWN
     loaders = loader_names(tree)
+    paths = path_loader_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -142,6 +149,9 @@ def imported(tree, package):
             arg = node.args[0] if node.args else None
             if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
                 yield node.lineno, "<computed>"
+                continue
+            if name in paths:
+                yield node.lineno, "<path>"
                 continue
             text = arg.value.split(":")[0]  # resolve_name's 'module:attribute'
             dots = len(text) - len(text.lstrip("."))
@@ -339,6 +349,13 @@ class ProbeTest(unittest.TestCase):
         # whole, as a value, a key, an element or a subscript's index, it stays masked
         self.assertEqual(self.probe("import os\nA = %r\nB = os.environ[%r]\nC = {%r: 1}\nD = (%r,)\n" % (
             up + "_DEPTH", up + "_MODEL", up + "_CONFIG", up + "_MAX_TURNS")), [])
+
+    def test_a_literal_run_path_is_a_path(self):
+        # review 2 of M2, N6: run_path('json') ran a path, yet read as the stdlib's json
+        for text in ("import runpy\nrunpy.run_path('json')\n", "import runpy\nrunpy.run_path('os.path:x')\n",
+                     "from runpy import run_path as rp\nrp('tool.py')\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.probe(text), ["%s/probe.py:2: imports <path>" % OWN])
 
     def test_the_other_loaders_with_a_computed_name(self):
         for text in ("import runpy\nname = 'x'\nrunpy.run_module(name)\n",
