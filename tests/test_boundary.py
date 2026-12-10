@@ -167,11 +167,13 @@ def imported(tree, package):
 
 
 # The four environment variables the launch reads and sets, the package's name in capitals
-# then `_DEPTH`, `_MAX_TURNS`, `_MODEL` or `_CONFIG`, are an interface the session plugin
-# shares, not its package. Each is masked only as a whole string constant used as it
-# stands: never the object of an attribute, a subscript, an operation, an f-string's part
-# or a loader's argument, where a name could be cut from it (review 2 of M2, B1).
-ENV_NAMES = frozenset(SESSION_PACKAGE.upper() + "_" + n for n in ("DEPTH", "MAX_TURNS", "MODEL", "CONFIG"))
+# then `_DEPTH`, `_MAX_TURNS`, `_MODEL` or `_CONFIG`, and the landing's fresh mark, `_LAND_FRESH`
+# (M5), are an interface the session plugin shares, not its package. Each is masked only as a
+# whole string constant used as it stands: never the object of an attribute, a subscript, an
+# operation, an f-string's part or a loader's argument, where a name could be cut from it
+# (review 2 of M2, B1).
+ENV_NAMES = frozenset(SESSION_PACKAGE.upper() + "_" + n for n in ("DEPTH", "MAX_TURNS", "MODEL", "CONFIG",
+                                                                     "LAND_FRESH"))
 
 
 def spells_session(text):
@@ -310,12 +312,13 @@ class ProbeTest(unittest.TestCase):
 
     def test_an_environment_name_is_no_package_name(self):
         up = SESSION_PACKAGE.upper()
-        self.assertEqual(self.probe("A = %r\nB = (%r, %r)\nC = {%r: 1}\n" % (
-            up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG")), [])
-        # only those four, by whole name: any other capitals word of the package's name counts
+        self.assertEqual(self.probe("A = %r\nB = (%r, %r)\nC = {%r: 1}\nD = %r\n" % (
+            up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG", up + "_LAND_FRESH")), [])
+        # only those five, by whole name: any other capitals word of the package's name counts
         for text in ("X = %r\n" % up, "X = '%s.depth'\n" % SESSION_PACKAGE,
                      "X = '%s_depth'\n" % SESSION_PACKAGE, "X = %r\n" % (up + "_DEPTH_2"),
-                     "X = %r\n" % (up + "_CLI"), "X = %r\n" % (up + "_X"), "X = %r\n" % (up + "__")):
+                     "X = %r\n" % (up + "_CLI"), "X = %r\n" % (up + "_LAND"),
+                     "X = %r\n" % (up + "_X"), "X = %r\n" % (up + "__")):
             with self.subTest(text=text):
                 self.assertEqual(self.probe(text), ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
 
