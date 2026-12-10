@@ -25,7 +25,7 @@ or a makefile that does not parse, is red, never a skipped scan. The note names 
   land <repo>: ok <sha>, main readied            exit 0
   land <repo>: red <step> exit <code>            exit <code>
 
-Ready (packet land4) runs where the worktree's Makefile holds a line that opens `stamp:`; without
+Ready (packet land4) runs where the worktree's makefile (make's, as above) has a `stamp` rule; without
 one every line and exit is the pin's, a branch behind main red sha. After the worktree's read it
 reads `git merge-tree --write-tree` of the head and main, nothing written: main an ancestor of
 the head is no merge; a merge with no conflict, or whose every conflict hunk is a derived line, is
