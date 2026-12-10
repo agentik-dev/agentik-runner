@@ -140,6 +140,20 @@ class Refusals(Base):
     def test_env_by_prefix(self):
         self.refused(Cfg(env={"DYLD_INSERT_LIBRARIES": "x"}), "sets env DYLD_INSERT_LIBRARIES")
 
+    def test_f11_every_refused_name_still_refused_and_listed_once(self):
+        before = {"PATH", "PYTHONPATH", "PYTHONHOME", "AGENTIK_PYTHON", "HOME", "USER", "LOGNAME",
+                  "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                  "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                  "CLAUDE_CONFIG_DIR", "CLAUDE_SESSION_DEPTH", "CLAUDE_SESSION_MAX_TURNS",
+                  "CLAUDE_SESSION_MODEL"}
+        for key in sorted(before):
+            with self.subTest(key=key):
+                self.assertTrue(launch._env_forbidden(key))
+        for prefix in launch._ENV_DENY_PREFIX:
+            self.assertTrue(launch._env_forbidden(prefix + "X"))
+        self.assertEqual([k for k in launch._ENV_DENY_EXACT if k.startswith(launch._ENV_DENY_PREFIX)], [])
+        self.assertFalse(launch._env_forbidden("FOO"))
+
     def test_setting_sources_without_user(self):
         self.refused(Cfg(setting_sources="project, local"), "drops user settings")
 
