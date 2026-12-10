@@ -170,6 +170,7 @@ NICE_FILES = ("NICE_TO_HAVE.md", "history/NICE-overflow.md")
 DERIVED = (MANIFEST,) + STATUS_FILES + (SIDECAR,) + NICE_FILES   # land4 R3's files
 REGULAR = ("100644", "100755")    # the modes the job writes (review 1, F1 to F3)
 _ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+LAST_NUMBER = re.compile(r"^(.*?)(0|[1-9][0-9]*)$")     # scripts/stamp's (n621)
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                     r"(?:-(%s(?:\.%s)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?" % (_ID, _ID))
 
@@ -1203,23 +1204,37 @@ def precedence(version):
                           for i in m.group(4).split("."))
 
 
+def next_version(version):
+    """scripts/stamp's next version: the last number plus one (2.0.0-alpha.98 gives
+    2.0.0-alpha.99), or "" for a version that ends in no number."""
+    m = LAST_NUMBER.match(version)
+    return m.group(1) + str(int(m.group(2)) + 1) if m else ""
+
+
 def branch_floor(cwd, head, ours, plan):
     """Row n610: the branch's version where the merge's plan took main's side of plugin.json's
     version line and the branch's is above main's (semver precedence), the version the stamp is
-    then given; else "", the stamp's own next above main's."""
-    if not plan or MANIFEST not in plan["files"]:
-        return ""
+    then given. Row n621: where the branch's version equals main's, the next above main's, so
+    two mains never share a version (the stamp keeps a version where no plugin path changed).
+    Else "", the stamp's own next above main's."""
     mine, theirs = (version_of(lines_of(blob_at(cwd, rev, MANIFEST))) for rev in (head, ours))
     a, b = precedence(mine), precedence(theirs)
-    return mine if a is not None and b is not None and a > b else ""
+    if a is None or b is None:
+        return ""
+    if a == b:
+        new = next_version(theirs)
+        return new if precedence(new) is not None and precedence(new) > b else ""
+    if not plan or MANIFEST not in plan["files"]:
+        return ""
+    return mine if a > b else ""
 
 
 def do_stamp(tree, branch, given, base, floor=""):
     """R5: `make stamp` against main's commit as read; its lines as one commit, or none. With
-    `floor` (row n610, branch_floor's) the stamp is given that version as STAMP_VERSION."""
+    `floor` (rows n610 and n621, branch_floor's) the stamp is given that version as
+    STAMP_VERSION."""
     at("stamp")
-    note("stamp: make stamp in " + tree + (", the branch's version %s kept" % floor
-                                           if floor else ""))
+    note("stamp: make stamp in " + tree + (", STAMP_VERSION %s given" % floor if floor else ""))
     before = read(tree, "rev-parse", "-q", "--verify", "HEAD")[1]
     try:
         code = run(tree, "make", "stamp", "STAMP_BASE=" + base,
@@ -1326,7 +1341,7 @@ def rerun(repo, tree, branch, full, steps):
         venv = os.path.join(tree, ".venv")
         if os.path.islink(venv):
             os.symlink(os.path.realpath(venv), os.path.join(place, ".venv"))
-        floor = ""
+        floor = None
         for commit, second in steps:
             cur = read(place, "rev-parse", "HEAD")[1]
             if second:
@@ -1336,7 +1351,10 @@ def rerun(repo, tree, branch, full, steps):
                 floor = branch_floor(place, cur, second, plan)
                 do_merge(place, branch, full, second, plan)
             else:
-                do_stamp(place, branch, full, read(place, "merge-base", cur, MAIN)[1], floor)
+                base = read(place, "merge-base", cur, MAIN)[1]
+                if floor is None:       # no merge before the stamp: ready's floor had no plan
+                    floor = branch_floor(place, cur, base, None)
+                do_stamp(place, branch, full, base, floor)
             if read(place, "rev-parse", "HEAD^{tree}")[1] != \
                     read(repo, "rev-parse", commit + "^{tree}")[1]:
                 note("run again from %s, the job's step does not give %s's tree" % (full, commit))

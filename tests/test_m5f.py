@@ -83,5 +83,36 @@ class SignalStatus(unittest.TestCase):
         self.assertEqual((code, seen), (143, [-15]))
 
 
+STAMP_MAKEFILE = "check:\n\t@sh ./check.sh\nstamp:\n\t@sh ./stamp.sh \"$(STAMP_VERSION)\"\n"
+# scripts/stamp's rule where no plugin path changed: the version stays, but STAMP_VERSION's
+STAMP_SH = ("[ -z \"$1\" ] && exit 0\n"
+            "printf '{\\n  \"name\": \"pear\",\\n  \"version\": \"%s\"\\n}\\n' \"$1\" > "
+            "plugin/.claude-plugin/plugin.json\n")
+
+
+class EqualVersion(unittest.TestCase):
+    """M5f-R6 (n621): a branch's version is kept only above main's; equal is stamped anew."""
+
+    def manifest(self, version):
+        return '{\n  "name": "pear",\n  "version": "%s"\n}\n' % version
+
+    def test_a_branch_at_main_s_version_lands_with_a_new_version(self):
+        s = Scratch(makefile=STAMP_MAKEFILE)
+        self.addCleanup(s.close)
+        os.makedirs(os.path.join(s.repo, "plugin", ".claude-plugin"))
+        s.commit(s.repo, "the plugin", {"plugin/.claude-plugin/plugin.json": self.manifest("0.1.0"),
+                                        "stamp.sh": STAMP_SH})
+        s.git(s.tree, "merge", "-q", "--ff-only", "main")
+        sha = s.work()
+        p = s.land(sha)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(s.git(s.repo, "show", "main:plugin/.claude-plugin/plugin.json"),
+                         self.manifest("0.1.1").strip())
+
+    def test_the_floor(self):
+        self.assertEqual(land.next_version("2.0.0-alpha.299"), "2.0.0-alpha.300")
+        self.assertEqual(land.next_version("0.1.9"), "0.1.10")
+
+
 if __name__ == "__main__":
     unittest.main()
