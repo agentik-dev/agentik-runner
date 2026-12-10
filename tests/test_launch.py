@@ -1,0 +1,245 @@
+"""agentik_runner.launch: a config turned into a `claude` invocation.
+
+Every test runs under a temp HOME, with PLUGIN_SEARCH patched to temp folders and
+`shutil.which` patched, so nothing here reads the account's own folders or PATH. The
+config is a stub dataclass with the names LaunchConfig lists; no consumer is imported.
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+from unittest import mock
+
+from agentik_runner import launch
+
+
+@dataclass
+class Cfg:
+    name: str = "f"
+    description: str = ""
+    notes: str = ""
+    lane: str = "seat"
+    model: Optional[str] = None
+    effort: Optional[str] = None
+    tools: Optional[str] = None
+    permission_mode: Optional[str] = None
+    fallback_model: Optional[str] = None
+    setting_sources: Optional[str] = None
+    add_dirs: list = field(default_factory=list)
+    plugins: list = field(default_factory=list)
+    settings: dict = field(default_factory=dict)
+    env: dict = field(default_factory=dict)
+    subagent_model: Optional[str] = None
+    posture: str = "signal"
+    checkpoint: dict = field(default_factory=dict)
+
+    def validate(self, typed=False):
+        return None
+
+
+# The local lane's two programs, read from the module, and a made-up plugin whose
+# aliases are patched in: the new name, then the old.
+(NEW_LANE, NEW_VERB), (OLD_LANE, _) = launch.LOCAL_LANE
+ALIASES = {"quill": ("tools-quill", "legacy-quill")}
+
+
+def which_of(*present):
+    """A `shutil.which` that finds only the named programs, under /bin-x/."""
+    return lambda exe: "/bin-x/" + exe if exe in present else None
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(os.path.realpath(tmp.name))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.code = self.tmp / "code"
+        self.plugins = self.tmp / "plugins"
+        self.code.mkdir()
+        self.plugins.mkdir()
+        self.patch(mock.patch.dict(os.environ, {"HOME": str(self.home)}))
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", [self.code, self.plugins]))
+        self.patch(mock.patch.object(shutil, "which", which_of("claude")))
+        self.patch(mock.patch.object(launch, "PLUGIN_ALIASES", ALIASES))
+
+    def patch(self, p):
+        p.start()
+        self.addCleanup(p.stop)
+
+    def checkout(self, path):
+        (path / ".git").mkdir(parents=True)
+        return path
+
+
+class SeatLane(Base):
+    def test_argv_in_order(self):
+        (self.code / "alpha").mkdir()
+        cfg = Cfg(name="work", description="d", model="m1", effort="high", tools="Read,Bash",
+                  permission_mode="plan", fallback_model="m2", setting_sources="user,project",
+                  add_dirs=["~/extra"], plugins=["alpha"], settings={"k": 1},
+                  env={"FOO": 3}, subagent_model="m3", notes="be brief")
+        l = launch.build(cfg, extra=["--x", "y"])
+        self.assertEqual(l.program, "/bin-x/claude")
+        note = l.argv[l.argv.index("--append-system-prompt") + 1]
+        self.assertEqual(l.argv, [
+            "--model", "m1", "--effort", "high", "--tools", "Read,Bash",
+            "--permission-mode", "plan", "--fallback-model", "m2",
+            "--setting-sources", "user,project", "--add-dir", str(self.home / "extra"),
+            "--plugin-dir", str(self.code / "alpha"), "--settings", '{"k": 1}',
+            "--append-system-prompt", note, "--system-prompt-snapshot", "on",
+            "--name", "work", "--x", "y"])
+        self.assertTrue(note.startswith("This session was started with the 'work' configuration: d"))
+        self.assertIn("be brief", note)
+        self.assertEqual(l.env, {"FOO": "3", "CLAUDE_SESSION_CONFIG": "work",
+                                 "CLAUDE_CODE_SUBAGENT_MODEL": "m3"})
+        self.assertEqual(l.warnings, [])
+
+    def test_empty_tools_is_kept_and_a_missing_plugin_warns(self):
+        l = launch.build(Cfg(tools="", plugins=["nope"]))
+        self.assertEqual(l.argv[:2], ["--tools", ""])
+        self.assertNotIn("--plugin-dir", l.argv)
+        self.assertEqual(l.warnings, ["plugin 'nope' not found; skipping"])
+
+    def test_posture_off_says_so(self):
+        note = launch._system_note(Cfg(posture="off"))
+        self.assertIn("budget signalling is off", note)
+
+
+class LocalLane(Base):
+    def test_local_lane_runs_the_agents_verb(self):
+        with mock.patch.object(shutil, "which", which_of(NEW_LANE, OLD_LANE)):
+            l = launch.build(Cfg(lane="local", subagent_model="s", model="local/x"))
+        self.assertEqual(l.program, "/bin-x/" + NEW_LANE)
+        self.assertEqual(l.argv[:3], NEW_VERB + ["--model", "local/x"])
+        self.assertEqual(l.env["CLAUDE_LOCAL_SUBAGENT"], "s")
+        self.assertNotIn("CLAUDE_CODE_SUBAGENT_MODEL", l.env)
+
+    def test_local_lane_falls_back_to_the_old_script(self):
+        with mock.patch.object(shutil, "which", which_of(OLD_LANE)):
+            l = launch.build(Cfg(lane="local-only"))
+        self.assertEqual(l.program, "/bin-x/" + OLD_LANE)
+        self.assertEqual(l.argv[0], "--append-system-prompt")
+        self.assertTrue(any("local-only" in w for w in l.warnings))
+
+
+class Refusals(Base):
+    def refused(self, cfg, text):
+        with self.assertRaises(launch.LaunchError) as caught:
+            launch.build(cfg)
+        self.assertIn(text, str(caught.exception))
+
+    def test_env_by_exact_name(self):
+        self.refused(Cfg(env={"PATH": "/x"}), "sets env PATH")
+
+    def test_env_by_prefix(self):
+        self.refused(Cfg(env={"DYLD_INSERT_LIBRARIES": "x"}), "sets env DYLD_INSERT_LIBRARIES")
+
+    def test_setting_sources_without_user(self):
+        self.refused(Cfg(setting_sources="project, local"), "drops user settings")
+
+    def test_no_claude(self):
+        with mock.patch.object(shutil, "which", which_of()):
+            self.refused(Cfg(), "`claude` is not on PATH")
+
+    def test_local_lane_missing_its_program(self):
+        with mock.patch.object(shutil, "which", which_of("claude")):
+            self.refused(Cfg(lane="local"), "needs `%s` on PATH" % NEW_LANE)
+
+
+class ResolvePlugin(Base):
+    def test_plain_name_first_in_any_folder(self):
+        (self.code / "tools-quill").mkdir()
+        (self.plugins / "quill").mkdir()
+        self.assertEqual(launch.resolve_plugin("quill"), self.plugins / "quill")
+
+    def test_agentik_name_before_the_old(self):
+        (self.code / "legacy-quill").mkdir()
+        (self.plugins / "tools-quill").mkdir()
+        self.assertEqual(launch.resolve_plugin("quill"), self.plugins / "tools-quill")
+
+    def test_the_old_name_serves_alone(self):
+        (self.plugins / "legacy-quill").mkdir()
+        self.assertEqual(launch.resolve_plugin("quill"), self.plugins / "legacy-quill")
+
+    def test_each_folder_in_turn(self):
+        (self.code / "alpha").mkdir()
+        (self.plugins / "alpha").mkdir()
+        self.assertEqual(launch.resolve_plugin("alpha"), self.code / "alpha")
+
+    def test_one_folder_below_the_first(self):
+        self.checkout(self.code / "tree" / "alpha")
+        self.checkout(self.plugins / "market" / "beta")
+        self.assertEqual(launch.resolve_plugin("alpha"), self.code / "tree" / "alpha")
+        self.assertIsNone(launch.resolve_plugin("beta"))
+
+    def test_two_checkouts_raise(self):
+        self.checkout(self.code / "tree" / "alpha")
+        self.checkout(self.code / "other" / "alpha")
+        with self.assertRaises(launch.LaunchError) as caught:
+            launch.resolve_plugin("alpha")
+        self.assertIn("more than one checkout", str(caught.exception))
+
+    def test_a_path_name_stays_a_path(self):
+        elsewhere = self.tmp / "elsewhere" / "alpha"
+        elsewhere.mkdir(parents=True)
+        self.assertEqual(launch.resolve_plugin(str(elsewhere)), elsewhere)
+        (self.home / "mine").mkdir()
+        self.assertEqual(launch.resolve_plugin("~/mine"), self.home / "mine")
+
+
+class Process(Base):
+    def test_scrub(self):
+        env = {k: "1" for k in launch.SCRUB}
+        env["KEEP"] = "2"
+        self.assertEqual(launch.scrub(env), {"KEEP": "2"})
+        self.assertIn("CLAUDECODE", launch.SCRUB)
+
+    def test_depth(self):
+        self.assertEqual(launch.depth({}), 0)
+        self.assertEqual(launch.depth({launch.DEPTH_VAR: "  "}), 0)
+        self.assertEqual(launch.depth({launch.DEPTH_VAR: " 2 "}), 2)
+        self.assertIsNone(launch.depth({launch.DEPTH_VAR: "x1"}))
+        self.assertIsNone(launch.depth({launch.DEPTH_VAR: "-1"}))
+        self.assertIsNone(launch.depth({launch.DEPTH_VAR: "٢"}))   # a digit, not ASCII
+
+    def test_exec_launch(self):
+        seen = []
+        env = {"CLAUDECODE": "1", "KEEP": "k", "HOME": str(self.home)}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(os, "execvpe", lambda *a: seen.append(a)):
+            launch.exec_launch(launch.Launch("/bin-x/claude", ["--name", "f"], {"A": "b"}))
+        self.assertEqual(seen, [("/bin-x/claude", ["/bin-x/claude", "--name", "f"],
+                                 {"KEEP": "k", "HOME": str(self.home), "A": "b"})])
+
+    def test_shell_preview_quotes(self):
+        l = launch.Launch("/bin-x/claude", ["--name", "a b", "it's"], {"Z": "1", "A": "x y"})
+        self.assertEqual(l.shell_preview(),
+                         "A='x y' Z=1 /bin-x/claude --name 'a b' 'it'\"'\"'s'")
+        self.assertEqual(launch.Launch("p").shell_preview(), "p")
+
+
+class ProtocolNames(unittest.TestCase):
+    def test_launch_config_lists_what_build_reads(self):
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(launch))
+        read, listed = set(), set()
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in ("build", "_system_note"):
+                read |= {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)
+                         and isinstance(n.value, ast.Name) and n.value.id == "cfg"}
+            if isinstance(node, ast.ClassDef) and node.name == "LaunchConfig":
+                listed = {getattr(n, "name", None) or n.target.id for n in node.body
+                          if isinstance(n, (ast.AnnAssign, ast.FunctionDef))}
+        self.assertEqual(read, listed)
+        self.assertEqual({f for f in Cfg.__dataclass_fields__} | {"validate"}, listed)
+
+
+if __name__ == "__main__":
+    unittest.main()
