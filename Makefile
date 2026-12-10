@@ -5,7 +5,8 @@
 # a red under either is the target's red. Records are out (`agentik records`).
 
 FLOOR ?= /usr/bin/python3
-ifndef PY312
+# Unset: found once here. Set, even empty (PY312= runs the floor alone): kept as given.
+ifeq ($(origin PY312),undefined)
 PY312 := $(shell for p in "$$(command -v python3.12 2>/dev/null)" "$$(uv python find 3.12 2>/dev/null)"; do [ -n "$$p" ] && "$$p" -c '' >/dev/null 2>&1 && { echo "$$p"; break; }; done)
 endif
 # compileall skips a file whose name lacks .py, so scripts/vendor is compiled by name too.
