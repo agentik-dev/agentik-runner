@@ -327,6 +327,42 @@ class VendorTest(unittest.TestCase):
         self.assertRefused(self.consumer)
         self.assertRefused("--check", self.consumer)
 
+    def new_version(self):
+        self.assertEqual(self.vendor(self.consumer).returncode, 0)
+        self.write(os.path.join(self.core, "agentik_runner", "__init__.py"), INIT.replace("9.8.7", "9.9.9"))
+        self.write(os.path.join(self.core, "agentik_runner", "beta.py"), BETA)
+        return self.commit(self.core, "new version")
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes a mode-555 folder")
+    def test_a_failed_copy_leaves_the_target_and_pin(self):
+        for folder in (os.path.join("plugin", "lib"), "scripts"):
+            with self.subTest(folder=folder):
+                self.new_version()
+                before = self.snapshot(self.consumer)
+                os.chmod(self.path(folder), 0o555)
+                self.addCleanup(os.chmod, self.path(folder), 0o755)
+                r = self.vendor(self.consumer)
+                os.chmod(self.path(folder), 0o755)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(self.path(folder), r.stderr)
+                self.assertEqual(self.snapshot(self.consumer), before)
+                self.assertEqual(self.read(FOLDER, "PIN"), "agentik-runner 9.8.7 %s\n" % self.sha)
+                self.git(self.core, "reset", "-q", "--hard", self.sha)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
+    def test_an_unreadable_old_module_is_replaced(self):
+        second = self.new_version()
+        os.chmod(self.path(FOLDER, "__init__.py"), 0)
+        r = self.vendor(self.consumer)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read(FOLDER, "PIN"), "agentik-runner 9.9.9 %s\n" % second)
+        self.assertEqual(self.read(FOLDER, "beta.py"), BETA)
+        s = subprocess.run(["shasum", "-a", "256", "-c", LIST], cwd=self.consumer, stdout=subprocess.PIPE)
+        self.assertEqual(s.returncode, 0)
+        self.assertEqual(sorted(n for n in os.listdir(self.path("plugin", "lib"))), ["agentik_runner", "tool"])
+
     # -- the check
 
     def check(self, *args):
