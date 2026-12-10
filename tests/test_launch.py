@@ -307,6 +307,17 @@ class ResolvePlugin(Base):
             self.assertEqual(l.warnings, ["plugin 'p' not found; skipping"])
 
 
+    def test_fix2_n3_an_unreadable_search_folder_is_a_launch_error(self):
+        # review 2 of M2, N3: is_dir's PermissionError reached the CLI as a traceback
+        self.code.chmod(0)
+        self.addCleanup(self.code.chmod, 0o755)
+        for name in ("p", "quill"):
+            with self.subTest(name=name):
+                with self.assertRaises(launch.LaunchError) as cm:
+                    launch.build(Cfg(plugins=[name]))
+                self.assertIn(repr(name), str(cm.exception))
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}

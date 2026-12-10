@@ -129,6 +129,14 @@ class Launch:
 
 
 def resolve_plugin(name: str) -> Path | None:
+    """The plugin's folder, None when none is found; a LaunchError names the plugin."""
+    try:
+        return _find_plugin(name)
+    except OSError as e:  # a search folder that cannot be read, say
+        raise LaunchError(f"plugin {name!r}: {e}") from None
+
+
+def _find_plugin(name: str) -> Path | None:
     # Names first (the plain name, the agentik-* name, then the old), each searched in every
     # folder, so an old checkout never beats a new one in a later folder (ruling 8).
     # No name, `.` or `..` (alone or as the last part) names a plugin: each would give a
