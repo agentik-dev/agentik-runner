@@ -114,5 +114,18 @@ class EqualVersion(unittest.TestCase):
         self.assertEqual(land.next_version("0.1.9"), "0.1.10")
 
 
+class PlainKept(unittest.TestCase):
+    """M5f-R8 (M4-N3): the seam's `kept` takes a keyword `main=True`; the plain object returns
+    what it returns today."""
+
+    def test_the_keyword(self):
+        import inspect
+        param = inspect.signature(land.PlainChecks.kept).parameters["main"]
+        self.assertEqual((param.kind, param.default), (param.POSITIONAL_OR_KEYWORD, True))
+        for main in (True, False):
+            self.assertEqual(land.PlainChecks().kept("r", "repo", "t", "b", "g", "h", "o",
+                                                     main=main), (None, "no kept record"))
+
+
 if __name__ == "__main__":
     unittest.main()

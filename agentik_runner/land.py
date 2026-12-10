@@ -1470,7 +1470,7 @@ class PlainChecks:
     def links(self):
         return []
 
-    def kept(self, root, repo, tree, branch, given, head, ours):
+    def kept(self, root, repo, tree, branch, given, head, ours, main=True):
         return None, "no kept record"
 
     def run(self, tree, root=None, gid=None, log=None):
