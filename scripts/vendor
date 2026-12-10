@@ -145,17 +145,27 @@ def read_commit(core, sha):
 
 
 def version_of(init, sha):
+    """The last module-level string assigned to __version__, plain, chained or annotated."""
     try:
         tree = ast.parse(init)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         tree = None
+    found = None
     for node in getattr(tree, "body", []):
-        if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "__version__" for t in node.targets):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "__version__" for t in targets):
             v = node.value
-            if isinstance(v, ast.Constant) and isinstance(v.value, str) and v.value.strip():
-                return v.value
-    raise Refusal("vendor: commit %s has no __version__ string in %s/__init__.py" % (sha, PACKAGE))
+            ok = isinstance(v, ast.Constant) and isinstance(v.value, str)
+            found = v.value if ok and v.value and not any(c.isspace() for c in v.value) else False
+    if not found:
+        raise Refusal("vendor: commit %s has no __version__ string without spaces in %s/__init__.py"
+                      % (sha, PACKAGE))
+    return found
 
 
 def expected(files, version, sha):

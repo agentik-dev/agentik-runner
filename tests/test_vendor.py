@@ -226,6 +226,27 @@ class VendorTest(unittest.TestCase):
         self.assertEqual(self.vendor("--rev", self.sha, self.consumer).returncode, 0)
         self.assertEqual(self.read(FOLDER, "PIN"), "agentik-runner 9.8.7 %s\n" % self.sha)
 
+    def test_version_from_any_simple_assignment(self):
+        for text, version in (('__version__: str = "9.9.1"\n', "9.9.1"),
+                              ('__version__ = VERSION = "9.9.2"\n', "9.9.2"),
+                              ('__version__ = "0.0.1"\n__version__ = "9.9.3"\n', "9.9.3")):
+            with self.subTest(text=text):
+                self.write(os.path.join(self.core, "agentik_runner", "__init__.py"), text)
+                sha = self.commit(self.core, text)
+                r = self.vendor(self.consumer)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.read(FOLDER, "PIN"), "agentik-runner %s %s\n" % (version, sha))
+
+    def test_refuses_a_commit_without_a_version_string(self):
+        for text in ('"""no version."""\n', "__version__ = 1\n", '__version__ = "1 2"\n',
+                     "__version__ = get()\n", "def (:\n"):
+            with self.subTest(text=text):
+                self.write(os.path.join(self.core, "agentik_runner", "__init__.py"), text)
+                self.commit(self.core, text)
+                r = self.assertRefused(self.consumer)
+                self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+                self.assertIn("__version__", r.stderr)
+
     def test_uncommitted_edit_in_the_core_is_not_copied(self):
         self.write(os.path.join(self.core, "agentik_runner", "alpha.py"), "BROKEN = True\n")
         self.write(os.path.join(self.core, "agentik_runner", "gamma.py"), "untracked = 1\n")
