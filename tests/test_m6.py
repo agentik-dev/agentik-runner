@@ -11,7 +11,7 @@ from unittest import mock
 
 from pathlib import Path
 
-from agentik_runner import land, launch, process
+from agentik_runner import claude_args, land, launch, process
 
 
 class FakeChild:
@@ -218,6 +218,19 @@ class TtyRestoreWithoutTermios(unittest.TestCase):
     def test_attrs_given_and_no_termios_returns(self):
         with mock.patch.object(process, "termios", None):
             self.assertIsNone(process.ProcessEffects().tty_restore(["attrs"]))
+
+
+class ArgsAsToday(unittest.TestCase):
+    """M6-R8 (M3-N4): two readings that predate R1, pinned as they are; a fix is a row of its
+    own (session's wish list)."""
+
+    def test_print_with_a_value_is_no_print_mode(self):
+        # records today's reading: `--print=1` is not `--print`, so it asks for no print mode
+        self.assertIs(claude_args.prints(["--print=1"]), False)
+
+    def test_an_option_s_value_last_reads_as_the_loop(self):
+        # records today's reading: the last argument is read as the loop, an option's value too
+        self.assertEqual(claude_args.long_loop(["--append-system-prompt", "/loop 2h"]), 120)
 
 
 if __name__ == "__main__":
