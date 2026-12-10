@@ -45,6 +45,8 @@ class Cfg:
 # aliases are patched in: the new name, then the old.
 (NEW_LANE, NEW_VERB), (OLD_LANE, _) = launch.LOCAL_LANE
 ALIASES = {"quill": ("tools-quill", "legacy-quill")}
+# The module's own search list as imported, before any test patches it.
+IMPORTED_SEARCH = launch.PLUGIN_SEARCH
 
 
 def which_of(*present):
@@ -219,6 +221,18 @@ class ResolvePlugin(Base):
         # a name holding a slash, or opening `~`, is still a path
         self.assertEqual(launch.resolve_plugin("./myplug"), Path("myplug"))
         self.assertEqual(launch.resolve_plugin(str(work / "myplug")), work / "myplug")
+
+
+    def test_f12_the_search_folders_follow_home_at_call_time(self):
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", IMPORTED_SEARCH))
+        later = self.tmp / "later"
+        (later / "code" / "f12-probe").mkdir(parents=True)
+        (later / ".claude" / "plugins" / "f12-other").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"HOME": str(later)}):
+            self.assertEqual(launch.resolve_plugin("f12-probe"), later / "code" / "f12-probe")
+            self.assertEqual(launch.resolve_plugin("f12-other"),
+                             later / ".claude" / "plugins" / "f12-other")
+        self.assertIsNone(launch.resolve_plugin("f12-probe"))
 
 
 class Process(Base):

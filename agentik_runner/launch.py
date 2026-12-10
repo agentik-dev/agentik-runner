@@ -48,11 +48,17 @@ class LaunchConfig(Protocol):
 
 # Where a plugin name is looked up when the config names one. Checked in order; then, when
 # nothing is found, a checkout one level below the first, since a repo may sit in a folder
-# under ~/code.
-PLUGIN_SEARCH = [
-    Path.home() / "code",
-    Path.home() / ".claude" / "plugins",
-]
+# under ~/code. None means ~/code then ~/.claude/plugins, read from Path.home() at each call,
+# never bound at import (findings F12); a list set here (a test's) is used as it stands.
+PLUGIN_SEARCH = None
+
+
+def plugin_search() -> list[Path]:
+    """The folders resolve_plugin searches, in order."""
+    if PLUGIN_SEARCH is not None:
+        return list(PLUGIN_SEARCH)
+    home = Path.home()
+    return [home / "code", home / ".claude" / "plugins"]
 # agentik-r1 §6.3 c13: a plugin's checkout folder, the agentik-* name first, then the
 # pre-rename one (r2 drops it).
 PLUGIN_ALIASES = {
@@ -120,12 +126,13 @@ def resolve_plugin(name: str) -> Path | None:
     # Names first (the plain name, the agentik-* name, then the old), each searched in every
     # folder, so an old checkout never beats a new one in a later folder (ruling 8).
     candidates = [name, *PLUGIN_ALIASES.get(name, ())]
+    search = plugin_search()
     for cand in candidates:
-        for base in PLUGIN_SEARCH:
+        for base in search:
             p = base / cand
             if p.is_dir():
                 return p
-    for base in PLUGIN_SEARCH[:1]:
+    for base in search[:1]:
         for cand in (c for c in candidates if os.sep not in c):
             # a checkout, by its real path: one reached by two paths counts once
             found = sorted({os.path.realpath(f) for f in glob.glob(os.path.join(
