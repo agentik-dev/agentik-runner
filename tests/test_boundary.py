@@ -1,0 +1,187 @@
+"""The import boundary: agentik_runner imports the standard library and itself, nothing else.
+
+Every module under agentik_runner/ is parsed and its AST walked whole, so an import
+inside a function, a class or a conditional counts as much as one at the top, and so
+does a literal ``__import__("x")`` or ``importlib.import_module("x")``. No file under
+agentik_runner/ names the session plugin's package. The checks run on a folder, so the
+tests below prove each form is caught on probe modules made in a temp copy.
+"""
+
+import ast
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PACKAGE_DIR = os.path.join(os.path.dirname(HERE), "agentik_runner")
+OWN = "agentik_runner"
+# Built from parts, so a plain search of this repo for the name finds no file.
+SESSION_PACKAGE = "claude" + "_session"
+
+# Python 3.9's top-level standard-library modules (sys.stdlib_module_names is 3.10+).
+STDLIB_39 = frozenset("""
+__future__ _abc _aix_support _ast _asyncio _bisect _blake2 _bootlocale _bootsubprocess
+_bz2 _codecs _collections _collections_abc _compat_pickle _compression _contextvars
+_crypt _csv _ctypes _curses _curses_panel _datetime _dbm _decimal _elementtree
+_functools _gdbm _hashlib _heapq _imp _io _json _locale _lsprof _lzma _markupbase
+_md5 _msi _multibytecodec _multiprocessing _opcode _operator _osx_support _overlapped
+_pickle _posixshmem _posixsubprocess _py_abc _pydecimal _pyio _queue _random _sha1
+_sha256 _sha3 _sha512 _signal _sitebuiltins _socket _sqlite3 _sre _ssl _stat
+_statistics _string _strptime _struct _symtable _thread _threading_local _tkinter
+_tracemalloc _uuid _warnings _weakref _weakrefset _winapi _xxsubinterpreters
+_zoneinfo abc aifc antigravity argparse array ast asynchat asyncio asyncore atexit
+audioop base64 bdb binascii binhex bisect builtins bz2 cProfile calendar cgi cgitb
+chunk cmath cmd code codecs codeop collections colorsys compileall concurrent
+configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses
+datetime dbm decimal difflib dis distutils doctest email encodings ensurepip enum
+errno faulthandler fcntl filecmp fileinput fnmatch formatter fractions ftplib
+functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq
+hmac html http idlelib imaplib imghdr imp importlib inspect io ipaddress itertools
+json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math
+mimetypes mmap modulefinder msilib msvcrt multiprocessing netrc nis nntplib nt
+ntpath nturl2path numbers opcode operator optparse os ossaudiodev parser pathlib pdb
+peg_parser pickle pickletools pipes pkgutil platform plistlib poplib posix posixpath
+pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue quopri
+random re readline reprlib resource rlcompleter runpy sched secrets select selectors
+shelve shlex shutil signal site smtpd smtplib sndhdr socket socketserver spwd sqlite3
+sre_compile sre_constants sre_parse ssl stat statistics string stringprep struct
+subprocess sunau symbol symtable sys sysconfig syslog tabnanny tarfile telnetlib
+tempfile termios textwrap this threading time timeit tkinter token tokenize trace
+traceback tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib
+uu uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib xml
+xmlrpc xxsubtype zipapp zipfile zipimport zlib zoneinfo
+""".split())
+
+
+def stdlib_names():
+    return frozenset(getattr(sys, "stdlib_module_names", STDLIB_39))
+
+
+def files(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for name in sorted(filenames):
+            yield os.path.join(dirpath, name)
+
+
+def imported(tree):
+    """(line, module) for every import the AST holds, at any depth; relative imports as '.'."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        elif isinstance(node, ast.ImportFrom):
+            yield node.lineno, "." if node.level else node.module
+        elif isinstance(node, ast.Call):
+            f = node.func
+            dynamic = (isinstance(f, ast.Name) and f.id == "__import__") or (
+                isinstance(f, ast.Attribute) and f.attr == "import_module")
+            if dynamic:
+                arg = node.args[0] if node.args else None
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    yield node.lineno, "." if arg.value.startswith(".") else arg.value
+                else:
+                    yield node.lineno, "<computed>"
+
+
+def violations(root):
+    """Each line that breaks the boundary under root, as '<file>:<line>: <what>'."""
+    allowed = stdlib_names() | {OWN}
+    out = []
+    for path in files(root):
+        rel = os.path.relpath(path, os.path.dirname(root))
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        for n, line in enumerate(text.splitlines(), 1):
+            if SESSION_PACKAGE in line:
+                out.append("%s:%d: names %s" % (rel, n, SESSION_PACKAGE))
+        if not path.endswith(".py"):
+            continue
+        for line, module in imported(ast.parse(text, path)):
+            if module == ".":
+                continue
+            top = module.split(".")[0]
+            if top not in allowed:
+                out.append("%s:%d: imports %s" % (rel, line, module))
+    return out
+
+
+class BoundaryTest(unittest.TestCase):
+    def test_the_package_keeps_the_boundary(self):
+        self.assertTrue(os.path.isfile(os.path.join(PACKAGE_DIR, "__init__.py")))
+        self.assertEqual(violations(PACKAGE_DIR), [])
+
+    def test_fixed_list_on_the_floor(self):
+        if hasattr(sys, "stdlib_module_names"):
+            self.assertTrue({"os", "subprocess", "json", "typing"} <= stdlib_names())
+        else:
+            self.assertIs(stdlib_names(), STDLIB_39)
+
+
+class ProbeTest(unittest.TestCase):
+    """Each form is caught: probe modules in a temp copy of the package, never committed."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp(prefix="boundary-probe-")
+        self.addCleanup(shutil.rmtree, tmp)
+        self.root = os.path.join(tmp, OWN)
+        shutil.copytree(PACKAGE_DIR, self.root, ignore=shutil.ignore_patterns("__pycache__"))
+        self.assertEqual(violations(self.root), [])
+
+    def probe(self, text, name="probe.py"):
+        path = os.path.join(self.root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return violations(self.root)
+
+    def test_lazy_from_import_of_the_session_package(self):
+        found = self.probe("def later():\n    from %s import x\n    return x\n" % SESSION_PACKAGE)
+        self.assertIn("%s/probe.py:2: imports %s" % (OWN, SESSION_PACKAGE), found)
+        self.assertIn("%s/probe.py:2: names %s" % (OWN, SESSION_PACKAGE), found)
+
+    def test_each_import_form_of_a_third_party_module(self):
+        cases = [
+            ("import yaml\n", 1),
+            ("import os, yaml.loader\n", 1),
+            ("from yaml import safe_load\n", 1),
+            ("class C:\n    def m(self):\n        import yaml\n", 3),
+            ("try:\n    pass\nexcept ImportError:\n    import yaml\n", 4),
+            ("if False:\n    from yaml.loader import Loader\n", 2),
+            ("y = __import__('yaml')\n", 1),
+            ("import importlib\ny = importlib.import_module('yaml')\n", 2),
+            ("lam = lambda: __import__('yaml')\n", 1),
+        ]
+        for text, line in cases:
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertEqual(len(found), 1, found)
+                self.assertTrue(found[0].startswith("%s/probe.py:%d: imports yaml" % (OWN, line)), found)
+
+    def test_a_computed_dynamic_import_is_caught(self):
+        self.assertEqual(self.probe("import importlib\nname = 'os'\nm = importlib.import_module(name)\n"),
+                         ["%s/probe.py:3: imports <computed>" % OWN])
+
+    def test_a_subpackage_is_walked(self):
+        found = self.probe("import yaml\n", name=os.path.join("sub", "deep.py"))
+        self.assertEqual(found, ["%s/sub/deep.py:1: imports yaml" % OWN])
+
+    def test_the_session_name_in_any_text(self):
+        found = self.probe("NOTE = 'see %s.land'\n" % SESSION_PACKAGE)
+        self.assertEqual(found, ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
+
+    def test_the_session_name_in_a_data_file(self):
+        self.assertEqual(self.probe("%s\n" % SESSION_PACKAGE, name="notes.txt"),
+                         ["%s/notes.txt:1: names %s" % (OWN, SESSION_PACKAGE)])
+
+    def test_stdlib_and_own_imports_pass(self):
+        self.assertEqual(self.probe(
+            "import os\nimport subprocess as sp\nfrom . import __version__\n"
+            "from agentik_runner import x\nimport agentik_runner.y\n"
+            "def f():\n    import json, typing\n    return __import__('re')\n"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
