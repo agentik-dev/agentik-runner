@@ -192,6 +192,20 @@ class ResolvePlugin(Base):
         (self.home / "mine").mkdir()
         self.assertEqual(launch.resolve_plugin("~/mine"), self.home / "mine")
 
+    def test_f1_the_current_folder_never_supplies_a_bare_name(self):
+        work = self.tmp / "work"
+        (work / "myplug").mkdir(parents=True)
+        here = os.getcwd()
+        os.chdir(str(work))
+        self.addCleanup(os.chdir, here)
+        self.assertIsNone(launch.resolve_plugin("myplug"))
+        l = launch.build(Cfg(plugins=["myplug"]))
+        self.assertNotIn("--plugin-dir", l.argv)
+        self.assertEqual(l.warnings, ["plugin 'myplug' not found; skipping"])
+        # a name holding a slash, or opening `~`, is still a path
+        self.assertEqual(launch.resolve_plugin("./myplug"), Path("myplug"))
+        self.assertEqual(launch.resolve_plugin(str(work / "myplug")), work / "myplug")
+
 
 class Process(Base):
     def test_scrub(self):

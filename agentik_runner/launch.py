@@ -136,6 +136,10 @@ def resolve_plugin(name: str) -> Path | None:
                                   f"{base / '*' / cand}: {', '.join(found)}; name one by its path")
             if found:
                 return Path(found[0])
+    # A path only when the name is one (a slash, or `~` first): the folder a session starts
+    # in never supplies a plugin, as it never decides the repo (findings F1).
+    if os.sep not in name and not name.startswith("~"):
+        return None
     p = Path(name).expanduser()
     return p if p.is_dir() else None
 
