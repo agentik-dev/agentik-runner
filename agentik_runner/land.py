@@ -142,8 +142,6 @@ import signal
 import subprocess
 import sys
 
-from . import process
-
 USAGE = "usage: agentik session gate land <repo> <branch> <sha> <merge-file>"
 DEVNULL = subprocess.DEVNULL
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
@@ -226,7 +224,8 @@ def run(cwd, *argv, env=None):
     except Red:
         settle(child)
         raise
-    return process._status(code)
+    from . import process   # here, not at the top: the module's top imports the standard
+    return process._status(code)   # library alone (session's test_land reads them)
 
 
 def log_size(log):
