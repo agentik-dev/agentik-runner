@@ -251,6 +251,16 @@ class ResolvePlugin(Base):
             self.assertNotIn("--plugin-dir", l.argv)
 
 
+    def test_n2_an_unknown_user_is_a_launch_error(self):
+        # review 1 of M2, N2: expanduser's RuntimeError reached the CLI as a traceback
+        for name in ("~nosuchuser-r1x", "~nosuchuser-r1x/plug"):
+            with self.subTest(name=name):
+                with self.assertRaises(launch.LaunchError) as cm:
+                    launch.build(Cfg(plugins=[name]))
+                self.assertIs(type(cm.exception), launch.LaunchError)
+                self.assertIn(repr(name), str(cm.exception))
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}

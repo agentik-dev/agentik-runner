@@ -150,7 +150,10 @@ def resolve_plugin(name: str) -> Path | None:
     # in never supplies a plugin, as it never decides the repo (findings F1).
     if os.sep not in name and not name.startswith("~"):
         return None
-    p = Path(name).expanduser()
+    try:
+        p = Path(name).expanduser()
+    except RuntimeError as e:  # `~user` for a user with no home
+        raise LaunchError(f"plugin {name!r}: {e}") from None
     return p if p.is_dir() else None
 
 
