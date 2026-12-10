@@ -226,7 +226,7 @@ def run(cwd, *argv, env=None):
         settle(child)
         raise
     from . import process   # here, not at the top: the module's top imports the standard
-    return process._status(code)   # library alone (session's test_land reads them)
+    return process.exit_status(code)   # library alone (session's test_land reads them)
 
 
 def log_size(log):

@@ -67,8 +67,9 @@ class SignalStatus(unittest.TestCase):
 
     def test_the_helper(self):
         from agentik_runner import process
-        self.assertEqual([process._status(rc) for rc in (-9, -15, 0, 3, None)],
+        self.assertEqual([process.exit_status(rc) for rc in (-9, -15, 0, 3, None)],
                          [137, 143, 0, 3, None])
+        self.assertIs(process._status, process.exit_status)
 
     def test_land_run_calls_it(self):
         from agentik_runner import process
@@ -77,7 +78,7 @@ class SignalStatus(unittest.TestCase):
         def status(rc):
             seen.append(rc)
             return 128 - rc if rc < 0 else rc
-        with mock.patch.object(process, "_status", status):
+        with mock.patch.object(process, "exit_status", status):
             code = land.run(os.getcwd(), sys.executable, "-c",
                             "import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
         self.assertEqual((code, seen), (143, [-15]))
