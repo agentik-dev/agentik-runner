@@ -212,5 +212,13 @@ class EffectsPinned(unittest.TestCase):
         fake.tcsetattr.assert_called_once_with(0, 1, ["attrs"])
 
 
+class TtyRestoreWithoutTermios(unittest.TestCase):
+    """M6-R7 (M3-N3): with no termios, modes given are no error."""
+
+    def test_attrs_given_and_no_termios_returns(self):
+        with mock.patch.object(process, "termios", None):
+            self.assertIsNone(process.ProcessEffects().tty_restore(["attrs"]))
+
+
 if __name__ == "__main__":
     unittest.main()

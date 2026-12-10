@@ -93,7 +93,7 @@ class ProcessEffects:
             return None
 
     def tty_restore(self, attrs) -> None:
-        if attrs is None:
+        if attrs is None or termios is None:   # nothing saved, or no terminal modes here (M3-N3)
             return
         try:
             termios.tcsetattr(0, termios.TCSADRAIN, attrs)
