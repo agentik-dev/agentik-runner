@@ -279,6 +279,24 @@ class ResolvePlugin(Base):
         self.assertEqual(launch.resolve_plugin(str(self.code / "sub") + "/"), self.code / "sub")
 
 
+    def test_fix2_n1_a_tilde_name_under_a_relative_home_is_not_found(self):
+        # review 2 of M2, N1: `~` under HOME=rel or HOME='' resolved under the current folder
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", IMPORTED_SEARCH))
+        (self.tmp / "rel" / "cwdplug").mkdir(parents=True)
+        (self.tmp / "cwdplug").mkdir()
+        here = os.getcwd()
+        os.chdir(str(self.tmp))
+        self.addCleanup(os.chdir, here)
+        for home, names in (("rel", ("~", "~/", "~/cwdplug")), ("", ("~/cwdplug",))):
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                for name in names:
+                    with self.subTest(home=home, name=name):
+                        self.assertIsNone(launch.resolve_plugin(name))
+                        l = launch.build(Cfg(plugins=[name]))
+                        self.assertNotIn("--plugin-dir", l.argv)
+                        self.assertEqual(l.warnings, ["plugin %r not found; skipping" % name])
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}

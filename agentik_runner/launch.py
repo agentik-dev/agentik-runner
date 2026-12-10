@@ -158,6 +158,9 @@ def resolve_plugin(name: str) -> Path | None:
         p = Path(name).expanduser()
     except RuntimeError as e:  # `~user` for a user with no home
         raise LaunchError(f"plugin {name!r}: {e}") from None
+    if name.startswith("~") and not p.is_absolute():
+        # a relative or empty HOME would put `~` under the current folder
+        return None
     return p if p.is_dir() else None
 
 
