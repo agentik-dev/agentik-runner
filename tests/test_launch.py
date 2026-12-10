@@ -318,6 +318,25 @@ class ResolvePlugin(Base):
                 self.assertIn(repr(name), str(cm.exception))
 
 
+    def test_fix2_n4_a_search_folder_or_its_parent_is_no_plugin(self):
+        # review 2 of M2, N4: `~` gave the home folder, the parent of ~/code
+        for name in (str(self.code), str(self.plugins), str(self.tmp), str(self.tmp) + "/"):
+            with self.subTest(name=name):
+                with self.assertRaises(launch.LaunchError) as cm:
+                    launch.resolve_plugin(name)
+                self.assertIn(repr(name), str(cm.exception))
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", IMPORTED_SEARCH))
+        (self.home / "code").mkdir()
+        (self.home / ".claude" / "plugins").mkdir(parents=True)
+        (self.home / "mine").mkdir()
+        for name in ("~", "~/", "~/code", "~/.claude", "~/.claude/plugins/", str(self.home)):
+            with self.subTest(name=name):
+                with self.assertRaises(launch.LaunchError) as cm:
+                    launch.build(Cfg(plugins=[name]))
+                self.assertIn(repr(name), str(cm.exception))
+        self.assertEqual(launch.resolve_plugin("~/mine"), self.home / "mine")
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}

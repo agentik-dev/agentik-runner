@@ -131,7 +131,16 @@ class Launch:
 def resolve_plugin(name: str) -> Path | None:
     """The plugin's folder, None when none is found; a LaunchError names the plugin."""
     try:
-        return _find_plugin(name)
+        p = _find_plugin(name)
+        if p is not None:
+            # a search folder, or a folder that holds one (`~`), is no plugin
+            real = Path(os.path.realpath(p))
+            for base in plugin_search():
+                b = Path(os.path.realpath(base))
+                if real == b or real in b.parents:
+                    raise LaunchError(f"plugin {name!r}: {p} is a plugin search folder "
+                                      "or holds one; name the plugin's own folder")
+        return p
     except OSError as e:  # a search folder that cannot be read, say
         raise LaunchError(f"plugin {name!r}: {e}") from None
 
