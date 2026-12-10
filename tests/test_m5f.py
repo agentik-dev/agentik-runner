@@ -28,5 +28,39 @@ class RequireSha(unittest.TestCase):
                          ("sha", "%s is already on main" % sha))
 
 
+PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "agentik_runner")
+STEPS = {"at", "Red", "land.Red"}    # a step's name, "main", is no spelling of the branch
+
+
+def strays(name):
+    """The string constants `main` and `refs/heads/main` in a module, outside the two
+    definitions and a step's name (the first argument of `at` or `Red`): (line, value) each."""
+    import ast
+    tree = ast.parse(open(os.path.join(PACKAGE, name), encoding="utf-8").read())
+    kept = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] in (
+                ["MAIN"], ["MAIN_NAME"]):
+            kept.add(id(node.value))
+        if isinstance(node, ast.Call) and node.args and \
+                (getattr(node.func, "id", "") in STEPS or getattr(node.func, "attr", "") == "Red"):
+            kept.add(id(node.args[0]))
+    return [(node.lineno, node.value) for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and node.value in ("main", "refs/heads/main")
+            and id(node) not in kept]
+
+
+class Spelling(unittest.TestCase):
+    """M5f-R2 (F4): one constant for the landing branch's ref, one for its short name."""
+
+    def test_the_two_constants(self):
+        self.assertEqual((land.MAIN, land.MAIN_NAME), ("refs/heads/main", "main"))
+
+    def test_no_other_spelling_in_land_or_train(self):
+        self.assertEqual({name: strays(name) for name in ("land.py", "train.py")},
+                         {"land.py": [], "train.py": []})
+
+
 if __name__ == "__main__":
     unittest.main()

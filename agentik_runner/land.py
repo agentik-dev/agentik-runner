@@ -145,7 +145,8 @@ import sys
 USAGE = "usage: agentik session gate land <repo> <branch> <sha> <merge-file>"
 DEVNULL = subprocess.DEVNULL
 IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
-MAIN = "refs/heads/main"
+MAIN = "refs/heads/main"   # the landing branch's ref (F4)
+MAIN_NAME = "main"         # and its short name (F4)
 CUT = 124    # gate.py's code for its wall: SIGTERM to the job's group, SIGKILL at 5 s
 STATUS = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 NO_FSMONITOR = ("-c", "core.fsmonitor=false")   # a dirt read trusts no hook (brief 3, R2)
@@ -352,7 +353,7 @@ def require_main(repo):
         if code != 0 or os.path.lexists(os.path.join(repo, path)):
             raise Red("main", note="%s on the main checkout: someone's work is under way" % name)
     code, head = read(repo, "symbolic-ref", "-q", "--short", "HEAD")
-    if code != 0 or head != "main":
+    if code != 0 or head != MAIN_NAME:
         raise Red("main", note="the main checkout is on %s, not main" % (head or "a detached HEAD"))
     # git merge refuses any staged path, so it would only say so after the whole check.
     code, paths = staged(repo)
@@ -578,7 +579,7 @@ def require_sha(repo, branch, sha):
     _, head = read(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch)
     if head != full:
         raise Red("sha", note="%s's head is %s, not %s" % (branch, head, full))
-    code, _ = read(repo, "merge-base", "--is-ancestor", full, "refs/heads/main")
+    code, _ = read(repo, "merge-base", "--is-ancestor", full, MAIN)
     if code == 0:
         raise Red("sha", note="%s is already on main" % full)
     return full
@@ -851,7 +852,7 @@ def merge_file(cwd, ours, base, theirs):
     ("conflict", branch's, base's, main's); None when git cannot merge them."""
     marks = ("<" * 40, "|" * 40, "=" * 40, ">" * 40)
     code, data = git_bytes(cwd, "merge-file", "-p", "--diff3", "--marker-size", "40",
-                           "--object-id", "-L", "branch", "-L", "base", "-L", "main",
+                           "--object-id", "-L", "branch", "-L", "base", "-L", MAIN_NAME,
                            ours, base, theirs)
     if code < 0 or code > 127:
         return None
@@ -1566,7 +1567,7 @@ def land(repo, branch, sha, message, log=None, dry=False, root=None, gid=None, f
         raise Red("remove", code, tree + " stays")
     at("branch")
     # `branch -d` tests the branch's upstream, so these two reads are its test here.
-    if read(repo, "merge-base", "--is-ancestor", full, "refs/heads/main")[0] != 0:
+    if read(repo, "merge-base", "--is-ancestor", full, MAIN)[0] != 0:
         raise Red("branch", note="%s is not on main; %s stays" % (full, branch))
     if read(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch)[1] != full:
         raise Red("branch", note="%s has moved past %s; it stays" % (branch, full))
