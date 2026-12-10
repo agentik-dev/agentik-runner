@@ -11,7 +11,7 @@ from unittest import mock
 
 from pathlib import Path
 
-from agentik_runner import land, launch
+from agentik_runner import land, launch, process
 
 
 class FakeChild:
@@ -175,6 +175,41 @@ class FindCheckout(unittest.TestCase):
 
     def test_no_folder_finds_nothing(self):
         self.assertEqual(launch.find_checkout([], ["x"], self.plugin_rule), (None, None, []))
+
+
+class EffectsPinned(unittest.TestCase):
+    """M6-R6 (M3-N2): three readings of ProcessEffects no test held."""
+
+    def setUp(self):
+        self.fx = process.ProcessEffects()
+
+    def test_monotonic_is_not_the_wall_clock(self):
+        with mock.patch("time.monotonic", return_value=123.0), \
+                mock.patch("time.time", return_value=999.0):
+            self.assertEqual(self.fx.monotonic(), 123.0)
+
+    def test_say_flushes_after_its_line(self):
+        class Stream:
+            def __init__(self):
+                self.events = []
+
+            def write(self, text):
+                self.events.append(("write", text))
+
+            def flush(self):
+                self.events.append(("flush",))
+
+        err = Stream()
+        with mock.patch("sys.stderr", err):
+            self.fx.say("one line")
+        self.assertEqual(err.events[-1], ("flush",))
+        self.assertEqual("".join(e[1] for e in err.events if e[0] == "write"), "one line\n")
+
+    def test_tty_restore_waits_for_output_to_drain(self):
+        fake = mock.Mock(TCSADRAIN=1, TCSANOW=0, TCSAFLUSH=2, error=OSError)
+        with mock.patch.object(process, "termios", fake):
+            self.fx.tty_restore(["attrs"])
+        fake.tcsetattr.assert_called_once_with(0, 1, ["attrs"])
 
 
 if __name__ == "__main__":
