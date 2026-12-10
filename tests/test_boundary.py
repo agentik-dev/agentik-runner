@@ -337,11 +337,12 @@ class ProbeTest(unittest.TestCase):
                 self.assertIn("%s/probe.py:2: %s" % (OWN, names), found)
 
     def test_a_name_derived_from_a_masked_word(self):
-        # review 2 of M2, B1: the four names are masked only as whole constants; one taken
+        # review 2 of M2, B1: the five names are masked only as whole constants; one taken
         # apart (attribute, subscript, operand, f-string part, a loader's argument) counts
         names = "names %s" % SESSION_PACKAGE
         up = SESSION_PACKAGE.upper()
-        for word in (up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG"):
+        for word in (up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG",
+                     up + "_LAND_FRESH"):   # M6-R10 (M5-N2): the fresh mark too
             for text in ("X = %r.lower()[:14]\n" % word, "X = %r[:14].lower()\n" % word,
                          "X = (%r + '').lower()\n" % word, "X = f'%s{1}'.lower()\n" % word,
                          "import pydoc\nX = pydoc.locate(%r.lower()[:14] + '.cli')\n" % word,
