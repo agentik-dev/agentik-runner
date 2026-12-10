@@ -58,6 +58,9 @@ def plugin_search() -> list[Path]:
     if PLUGIN_SEARCH is not None:
         return list(PLUGIN_SEARCH)
     home = Path.home()
+    if not home.is_absolute():
+        # a relative HOME would search under the current folder: no default folder then
+        return []
     return [home / "code", home / ".claude" / "plugins"]
 # agentik-r1 §6.3 c13: a plugin's checkout folder, the agentik-* name first, then the
 # pre-rename one (r2 drops it).

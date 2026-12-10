@@ -235,6 +235,22 @@ class ResolvePlugin(Base):
         self.assertIsNone(launch.resolve_plugin("f12-probe"))
 
 
+    def test_n1_a_relative_home_gives_no_default_folder(self):
+        # review 1 of M2, N1: HOME=rel would search rel/code under the current folder
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", IMPORTED_SEARCH))
+        (self.tmp / "rel" / "code" / "cwdplug").mkdir(parents=True)
+        (self.tmp / "rel" / ".claude" / "plugins" / "cwdother").mkdir(parents=True)
+        here = os.getcwd()
+        os.chdir(str(self.tmp))
+        self.addCleanup(os.chdir, here)
+        with mock.patch.dict(os.environ, {"HOME": "rel"}):
+            self.assertEqual(launch.plugin_search(), [])
+            self.assertIsNone(launch.resolve_plugin("cwdplug"))
+            self.assertIsNone(launch.resolve_plugin("cwdother"))
+            l = launch.build(Cfg(plugins=["cwdplug"]))
+            self.assertNotIn("--plugin-dir", l.argv)
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}
