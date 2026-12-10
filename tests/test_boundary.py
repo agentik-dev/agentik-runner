@@ -135,8 +135,14 @@ def imported(tree, package):
                 yield node.lineno, "<computed>"
 
 
+# An environment variable's name in capitals, the package's name then `_<NAME>`
+# (CLAUDE_SESSION_DEPTH and its kin, which the launch reads and sets), is an interface the
+# session plugin shares, not its package: it is masked before the check.
+ENV_NAME = re.compile(r"\b" + SESSION_PACKAGE.upper() + r"_[A-Z0-9_]+\b")
+
+
 def spells_session(text):
-    return SESSION_PACKAGE in re.sub(r"[-\s]", "_", text.lower())
+    return SESSION_PACKAGE in re.sub(r"[-\s]", "_", ENV_NAME.sub("", text).lower())
 
 
 def violations(root):
@@ -237,6 +243,14 @@ class ProbeTest(unittest.TestCase):
     def test_the_session_name_in_any_text(self):
         found = self.probe("NOTE = 'see %s.land'\n" % SESSION_PACKAGE)
         self.assertEqual(found, ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
+
+    def test_an_environment_name_is_no_package_name(self):
+        env = SESSION_PACKAGE.upper() + "_DEPTH"
+        self.assertEqual(self.probe("VAR = %r\nSCRUB = (%r,)\n" % (env, env + "_2")), [])
+        for text in ("X = %r\n" % SESSION_PACKAGE.upper(), "X = '%s.depth'\n" % SESSION_PACKAGE,
+                     "X = '%s_depth'\n" % SESSION_PACKAGE):
+            with self.subTest(text=text):
+                self.assertEqual(self.probe(text), ["%s/probe.py:1: names %s" % (OWN, SESSION_PACKAGE)])
 
     def test_the_session_name_in_a_data_file(self):
         self.assertEqual(self.probe("%s\n" % SESSION_PACKAGE, name="notes.txt"),
