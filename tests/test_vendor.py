@@ -24,7 +24,9 @@ ALPHA = "def alpha():\n    return 1\n"
 BETA = "def beta():\n    return 2\n"
 
 
-class VendorTest(unittest.TestCase):
+class VendorBase(unittest.TestCase):
+    """The scratch core and consumer, and the helpers; no test of its own."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="vendor-test-")
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -106,7 +108,10 @@ class VendorTest(unittest.TestCase):
                         with open(p, "rb") as f:
                             out[rel] = ("file", f.read(), os.stat(p).st_mode & 0o777)
                     except PermissionError:
-                        out[rel] = ("unreadable", os.stat(p).st_mode & 0o777)
+                        try:
+                            out[rel] = ("unreadable", os.stat(p).st_mode & 0o777)
+                        except PermissionError:
+                            out[rel] = ("unsearchable",)
         return out
 
     def assertRefused(self, *args, top=None):
@@ -119,6 +124,8 @@ class VendorTest(unittest.TestCase):
         self.assertEqual(self.snapshot(top), before)
         return r
 
+
+class VendorTest(VendorBase):
     # -- refusals: exit 2, nothing written
 
     def test_refuses_usage(self):

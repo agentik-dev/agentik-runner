@@ -12,40 +12,49 @@ copied. --rev defaults to refs/heads/main of this repository. Writes them into
 __init__.py; removes a file there the commit lacks; and writes
 <consumer>/scripts/runner.sha256 in `shasum -a 256 -c` form: every file of the
 folder, PIN included, sorted, paths from the consumer's root. A
-copy whose files, modes and list all match writes nothing. Otherwise the whole
-folder is staged beside the target and read back, the list written, the folder
-swapped in and PIN written last, by rename; a failure at any step leaves the old
-folder, PIN and list, and exits 1 with one line naming the file. Bytecode
-(__pycache__) is never read or listed; a swap drops it.
+copy whose files, modes and list all match writes nothing. Otherwise, in named steps: clean
+(remove what a stopped run left: every name in plugin/lib/ and scripts/ that starts with
+.agentik_runner.), stage the whole folder beside the target, read it back, write PIN into it
+last, stage the list, link the old list aside, move the old folder aside, swap the new folder
+in, rename the list in, remove the old copy. A failure undoes exactly the renames that
+happened, so the folder, PIN and list are byte for byte as before, and exits 1 with one line
+naming the step and the file. Only a removal of the old copy that has already removed
+something goes forward: the new copy stays whole, the line says so, and the next run removes
+the rest. Bytecode (__pycache__) is never read or listed; a swap drops it.
 
---check writes nothing: `unreadable <path>` for a file it cannot read, `behind <path>` for a file that is absent, differs
-from the commit's or is not mode 644 (the list itself when a digest it holds differs from the
-commit's), `unlisted <path>` for a path the list lacks or names wrongly (no
-list: every path), `extra <path>` for a file in the folder the commit lacks;
-unreadable first, then behind, unlisted and extra, each sorted, on stdout, exit 1. When
-everything matches, one line and exit 0.
+--check writes nothing: `unreadable <path>` for a file or folder it cannot read or list,
+`stray <path>` for a name a stopped copy left, `behind <path>` for a file that is absent,
+differs from the commit's or is not mode 644 (the list itself when a digest it holds differs
+from the commit's), `unlisted <path>` for a path the list lacks or names wrongly (no list:
+every path), `extra <path>` for a file or folder in the folder the commit lacks; in that
+order, each sorted, on stdout, exit 1. When everything matches, one line and exit 0.
 
 Exit 2, with nothing written and nothing on stdout: usage; a consumer that is
 not a git checkout's top, or is this repository (any worktree of it); no
 plugin/lib/ folder; a --rev that names no commit; a commit with no
 agentik_runner/__init__.py or no __version__ there; a link or other
-non-regular file where a file goes, or a link where a folder goes.
+non-regular file where a file goes, or a link where a folder goes; for a copy, a
+folder of the target that cannot be listed, searched or written, or an entry of it
+flagged immutable or append-only.
 Standard library only; Python 3.9.
 """
 
 import ast
+import errno
 import hashlib
 import os
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 
 PACKAGE = "agentik_runner"
 FOLDER = "plugin/lib/" + PACKAGE
 LIST = "scripts/runner.sha256"
 NAME = "agentik-runner"
+PREFIX = "." + PACKAGE + "."
+BYTECODE = "__pycache__"
+FROZEN = (getattr(stat, "UF_IMMUTABLE", 0) | getattr(stat, "UF_APPEND", 0)
+          | getattr(stat, "SF_IMMUTABLE", 0) | getattr(stat, "SF_APPEND", 0))
 USAGE = "usage: scripts/vendor [--check] [--rev <commit>] <consumer>"
 
 
@@ -183,19 +192,55 @@ def expected(files, version, sha):
     return want, "".join(lines).encode()
 
 
+def tree(root, skip=()):
+    """Every entry below root, a folder before its contents, as (path relative to root,
+    lstat), and the folders that could not be listed or searched ("" for root itself).
+    A link is an entry, never followed; a folder named in skip is neither listed nor entered."""
+    entries, errors = [], []
+
+    def visit(rel):
+        here = os.path.join(root, rel) if rel else root
+        try:
+            names = sorted(os.listdir(here))
+            stats = [(name, os.lstat(os.path.join(here, name))) for name in names]
+        except OSError:
+            errors.append(rel)
+            return
+        for name, st in stats:
+            r = rel + "/" + name if rel else name
+            if stat.S_ISDIR(st.st_mode):
+                if name not in skip:
+                    entries.append((r, st))
+                    visit(r)
+            else:
+                entries.append((r, st))
+    visit("")
+    return entries, errors
+
+
 def present(top):
-    """Every file in the consumer's folder at any depth, as relative paths; bytecode
-    folders are skipped, and a link to a folder is listed so the guard refuses it."""
+    """The consumer's folder as relative paths from its root: (its files and links, its
+    subfolders, the folders it could not list or search); bytecode folders are skipped."""
     folder = os.path.join(top, FOLDER)
     if not os.path.isdir(folder):
-        return []
+        return [], [], []
+    entries, errors = tree(folder, skip=(BYTECODE,))
+    files = [FOLDER + "/" + r for r, st in entries if not stat.S_ISDIR(st.st_mode)]
+    dirs = [FOLDER + "/" + r for r, st in entries if stat.S_ISDIR(st.st_mode)]
+    bad = [FOLDER + "/" + r if r else FOLDER for r in errors]
+    return sorted(files), sorted(dirs), sorted(bad)
+
+
+def strays(top):
+    """Names this script made for a copy that are still there: a run that stopped part way."""
     out = []
-    for dirpath, dirnames, filenames in os.walk(folder):
-        rel = os.path.relpath(dirpath, top).replace(os.sep, "/")
-        out += [rel + "/" + d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
-        dirnames[:] = [d for d in dirnames if d != "__pycache__" and not os.path.islink(os.path.join(dirpath, d))]
-        out += [rel + "/" + n for n in filenames]
-    return sorted(out)
+    for folder in ("plugin/lib", "scripts"):
+        try:
+            names = os.listdir(os.path.join(top, folder))
+        except FileNotFoundError:
+            continue
+        out += [folder + "/" + n for n in sorted(names) if n.startswith(PREFIX)]
+    return out
 
 
 def regular_or_absent(top, rel):
@@ -208,12 +253,32 @@ def regular_or_absent(top, rel):
 
 
 def read_bytes(top, rel):
-    with open(os.path.join(top, rel), "rb") as f:
-        return f.read()
+    fd = os.open(os.path.join(top, rel), os.O_RDONLY)
+    try:
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 16)
+            if not b:
+                return b"".join(chunks)
+            chunks.append(b)
+    finally:
+        os.close(fd)
+
+
+def write_file(path, data):
+    """A new file holding data, mode 644; it must not exist."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o644)
 
 
 def guard(top, want):
-    for rel in sorted(set(want) | set(present(top)) | {LIST}):
+    for rel in sorted(set(want) | set(present(top)[0]) | {LIST}):
         parts = rel.split("/")
         for k in range(len(FOLDER.split("/")) + 1, len(parts)):
             d = os.path.join(top, *parts[:k])
@@ -222,95 +287,172 @@ def guard(top, want):
         regular_or_absent(top, rel)
 
 
+def preflight(top):
+    """Refuse, before a copy writes anything, a target it could not remove whole: a folder
+    that cannot be listed, searched or written, or an entry flagged immutable or append-only."""
+    folder = os.path.join(top, FOLDER)
+    if not os.path.isdir(folder):
+        return
+    entries, errors = tree(folder)
+    if errors:
+        raise Refusal("vendor: %s cannot be listed or searched; nothing written"
+                      % os.path.join(folder, errors[0]).rstrip("/"))
+    for rel, st in [("", os.lstat(folder))] + entries:
+        p = os.path.join(folder, rel) if rel else folder
+        if getattr(st, "st_flags", 0) & FROZEN:
+            raise Refusal("vendor: %s is flagged immutable or append-only; nothing written" % p)
+        if stat.S_ISDIR(st.st_mode) and not os.access(p, os.R_OK | os.W_OK | os.X_OK):
+            raise Refusal("vendor: %s is not readable, writable and searchable; nothing written" % p)
+
+
 class Failure(Exception):
-    """A write that failed part way: one line naming the file, exit 1."""
+    """Bytes read back that differ: one line naming the file, exit 1."""
 
 
-def write_new(folder, data, prefix):
-    """A new file in folder holding data, mode 644, read back; its path."""
-    fd, path = tempfile.mkstemp(dir=folder, prefix=prefix)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.chmod(path, 0o644)
-    if read_bytes(folder, path) != data:
-        raise Failure("vendor: %s: the bytes read back differ from the commit's" % path)
-    return path
+def fresh(folder, kind):
+    """A name for a copy's own use in folder, under the one prefix strays() looks for."""
+    return os.path.join(folder, PREFIX + kind + "-" + os.urandom(6).hex())
 
 
-def discard(path):
-    if path and os.path.isdir(path) and not os.path.islink(path):
-        shutil.rmtree(path, ignore_errors=True)
-    elif path and os.path.lexists(path):
-        os.remove(path)
+def remove_tree(path, state):
+    """Remove a folder whole: list it all first, so a folder that cannot be listed fails
+    before anything is gone; state["deleted"] is set at the first removal."""
+    entries, errors = tree(path)
+    if errors:
+        raise OSError(errno.EACCES, "cannot be listed or searched", os.path.join(path, errors[0]))
+    for rel, st in reversed(entries):
+        p = os.path.join(path, rel)
+        if stat.S_ISDIR(st.st_mode):
+            os.rmdir(p)
+        else:
+            os.unlink(p)
+        state["deleted"] = True
+    os.rmdir(path)
+    state["deleted"] = True
+
+
+def discard(path, state=None):
+    if os.path.isdir(path) and not os.path.islink(path):
+        remove_tree(path, state if state is not None else {})
+    elif os.path.lexists(path):
+        os.unlink(path)
+        if state is not None:
+            state["deleted"] = True
+
+
+def failed(step, e, path, note=""):
+    if isinstance(e, OSError):
+        what = "%s: %s" % (e.filename or path, e.strerror or e)
+    else:
+        what = str(e)
+    print("vendor: %s: %s%s" % (step, what, note), file=sys.stderr)
+    return 1
 
 
 def copy(top, want, listing, version, sha):
-    """Stage the whole folder beside the target, read every file back, write the list,
-    then swap the folder in and write PIN last, by rename. A failure at any step puts
-    the old folder, PIN and list back and exits 1 with one line naming the file."""
-    if not findings(top, want, listing):
-        print("vendor: %s: %s %s %s: unchanged" % (top, NAME, version, sha[:12]))
-        return 0
+    """Clean what a stopped run left, then: stage the whole folder beside the target with PIN
+    written last, read every file back, stage the list, link the old list aside, move the old
+    folder aside, swap the new one in, rename the list in, and remove the old copy. A failure
+    undoes exactly the renames that happened, in reverse, so the folder, PIN and list are as
+    before; it exits 1 with one line naming the step. Only a removal that has already removed
+    something goes forward: the new copy stays, whole, and the next run removes the rest."""
     lib = os.path.join(top, "plugin", "lib")
     target = os.path.join(top, FOLDER)
     scripts = os.path.join(top, "scripts")
     listpath = os.path.join(top, LIST)
     pin = FOLDER + "/PIN"
-    stage = newlist = newpin = old = oldlist = made_scripts = None
-    swapped = listed = False
+    step = "clean"
     try:
-        stage = tempfile.mkdtemp(dir=lib, prefix=".agentik_runner.vendor-")
+        for rel in strays(top):
+            discard(os.path.join(top, rel))
+        step = "compare"
+        if not findings(top, want, listing):
+            print("vendor: %s: %s %s %s: unchanged" % (top, NAME, version, sha[:12]))
+            return 0
+    except (OSError, Failure) as e:
+        return failed(step, e, top)
+    state = {"deleted": False}
+    stage = newlist = oldlist = old = None
+    made_scripts = aside = swapped = listed = False
+    step = "stage"
+    try:
+        stage = fresh(lib, "stage")
+        os.mkdir(stage)
         os.chmod(stage, 0o755)
         for rel in sorted(want):
             if rel == pin:
                 continue
             parts = rel[len(FOLDER) + 1:].split("/")
-            folder = os.path.join(stage, *parts[:-1])
-            if not os.path.isdir(folder):
-                os.makedirs(folder)
-                os.chmod(folder, 0o755)
-            os.rename(write_new(folder, want[rel], ".vendor-"), os.path.join(folder, parts[-1]))
+            for k in range(1, len(parts)):
+                d = os.path.join(stage, *parts[:k])
+                if not os.path.isdir(d):
+                    os.mkdir(d)
+                    os.chmod(d, 0o755)
+            write_file(os.path.join(stage, *parts), want[rel])
+        step = "read back"
         for rel in sorted(want):
             if rel != pin and read_bytes(stage, rel[len(FOLDER) + 1:]) != want[rel]:
-                raise Failure("vendor: %s: the bytes read back differ from the commit's" % rel)
+                raise Failure("%s: the bytes read back differ from the commit's" % rel)
+        step = "pin"
+        write_file(os.path.join(stage, "PIN"), want[pin])
+        if read_bytes(stage, "PIN") != want[pin]:
+            raise Failure("%s: the bytes read back differ from the commit's" % pin)
+        step = "list"
         if not os.path.isdir(scripts):
             os.mkdir(scripts)
-            made_scripts = scripts
-        newlist = write_new(scripts, listing, ".runner.sha256.vendor-")
-        newpin = write_new(lib, want[pin], ".agentik_runner.PIN-")
-        if os.path.lexists(target):
-            old = tempfile.mkdtemp(dir=lib, prefix=".agentik_runner.old-")
-            os.rename(target, old)
-        os.rename(stage, target)
-        stage, swapped = None, True
+            made_scripts = True
+            os.chmod(scripts, 0o755)
+        newlist = fresh(scripts, "list")
+        write_file(newlist, listing)
+        if read_bytes(scripts, newlist) != listing:
+            raise Failure("%s: the bytes read back differ from the commit's" % LIST)
+        step = "list aside"
         if os.path.lexists(listpath):
-            fd, oldlist = tempfile.mkstemp(dir=scripts, prefix=".runner.sha256.old-")
-            os.close(fd)
-            os.rename(listpath, oldlist)
-        os.rename(newlist, listpath)
+            oldlist = fresh(scripts, "oldlist")
+            os.link(listpath, oldlist)
+        step = "folder aside"
+        if os.path.lexists(target):
+            old = fresh(lib, "old")
+            os.rename(target, old)
+            aside = True
+        step = "swap"
+        os.rename(stage, target)
+        swapped = True
+        step = "list in"
+        os.replace(newlist, listpath)
         newlist, listed = None, True
-        os.rename(newpin, os.path.join(target, "PIN"))
-        newpin = None
+        step = "remove old"
+        if old:
+            remove_tree(old, state)
+        if oldlist:
+            discard(oldlist, state)
     except (OSError, Failure) as e:
-        if swapped:
-            discard(target)
-            if old:
+        if state["deleted"]:
+            left = [p for p in (old, oldlist) if p and os.path.lexists(p)]
+            return failed(step, e, target, "; the new copy is in place and whole; the next run removes %s"
+                          % (", ".join(left) or "nothing"))
+        note = ""
+        try:
+            if listed:
+                if oldlist:
+                    os.replace(oldlist, listpath)
+                    oldlist = None
+                else:
+                    os.unlink(listpath)
+            if swapped:
+                os.rename(target, stage)
+            if aside:
                 os.rename(old, target)
                 old = None
-        if oldlist:
-            os.rename(oldlist, listpath)
-            oldlist = None
-        elif listed:
-            discard(listpath)
-        for p in (stage, newlist, newpin, old, oldlist, made_scripts):
-            discard(p)
-        if isinstance(e, OSError):
-            print("vendor: %s: %s" % (e.filename or target, e.strerror or e), file=sys.stderr)
-        else:
-            print(e, file=sys.stderr)
-        return 1
-    discard(old)
-    discard(oldlist)
+            for p in (stage, newlist, oldlist, old):
+                if p and os.path.lexists(p):
+                    discard(p)
+            if made_scripts:
+                os.rmdir(scripts)
+        except OSError as e2:
+            note = "; the rollback failed at %s: %s; the old folder is %s, the old list is %s" % (
+                e2.filename, e2.strerror or e2, old if aside else target, oldlist or listpath)
+        return failed(step, e, target, note)
     print("vendor: %s: %s %s %s: %d files written" % (top, NAME, version, sha[:12], len(want) + 1))
     return 0
 
@@ -340,7 +482,7 @@ def mode_644(top, rel):
 
 
 def findings(top, want, listing):
-    behind, unlisted, extra, unreadable = [], [], [], []
+    behind, unlisted, unreadable = [], [], []
     for rel in sorted(want):
         if readable(top, rel, unreadable) != want[rel] and rel not in unreadable:
             behind.append(rel)
@@ -358,14 +500,19 @@ def findings(top, want, listing):
             behind.append(LIST)
     elif LIST not in unreadable:
         unlisted = sorted(want)
-    extra = [rel for rel in present(top) if rel not in want]
-    lines = ["unreadable " + r for r in sorted(unreadable)] + ["behind " + r for r in sorted(behind)] + ["unlisted " + r for r in unlisted] \
-        + ["extra " + r for r in extra]
-    return lines
+    files, dirs, bad = present(top)
+    unreadable += bad
+    extra = [r for r in files if r not in want] + [d for d in dirs if not any(w.startswith(d + "/") for w in want)]
+    return ["unreadable " + r for r in sorted(unreadable)] + ["stray " + r for r in strays(top)] \
+        + ["behind " + r for r in sorted(behind)] + ["unlisted " + r for r in unlisted] \
+        + ["extra " + r for r in sorted(extra)]
 
 
 def check(top, want, listing, version, sha):
-    lines = findings(top, want, listing)
+    try:
+        lines = findings(top, want, listing)
+    except OSError as e:
+        return failed("check", e, top)
     if lines:
         print("\n".join(lines))
         return 1
@@ -383,6 +530,8 @@ def main(argv):
         version = version_of(files["__init__.py"], sha)
         want, listing = expected(files, version, sha)
         guard(top, want)
+        if not checking:
+            preflight(top)
     except Refusal as e:
         print(e, file=sys.stderr)
         return 2
