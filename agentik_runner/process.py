@@ -49,7 +49,7 @@ _status = exit_status
 
 class ProcessEffects:
     """Everything the launcher does to the world, behind one seam (packet S20 ruling 1):
-    the clock, the child, the signals it sends, the terminal, its lines and the ledger."""
+    the clock, the child, the signals it sends, the terminal and its lines."""
 
     def now(self) -> float:
         return time.time()
