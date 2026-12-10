@@ -4,7 +4,10 @@ Every module under agentik_runner/ is parsed and its AST walked whole, so an imp
 inside a function, a class or a conditional counts as much as one at the top, and so
 does a literal ``__import__("x")``, ``importlib.import_module("x")``, ``runpy.run_module``,
 ``runpy.run_path``, ``pkgutil.resolve_name`` or ``importlib.util.find_spec``; a name that is
-no literal in any of them counts as ``<computed>``. No file under
+no literal in any of them counts as ``<computed>``. A name built from parts or derived
+through a variable is outside what a static scan can read; the run-time guard
+(tests/guard.py, test_boundary_runtime) is the boundary's proof, and this scan a second
+layer. No file under
 agentik_runner/ names the session plugin's package. The checks run on a folder, so the
 tests below prove each form is caught on probe modules made in a temp copy.
 """
@@ -90,20 +93,32 @@ def resolve(package, level, module):
     return ".".join(base + ([module] if module else []))
 
 
+# Each loader by its own name, and by the alias a `from <module> import` gives it.
+KNOWN_LOADERS = {"importlib": ("import_module", "__import__"), "builtins": ("__import__",),
+                 "runpy": ("run_module", "run_path"), "pkgutil": ("resolve_name",),
+                 "importlib.util": ("find_spec",)}
+
+
+def loader_names(tree):
+    loaders = {"__import__"} | {n for names in KNOWN_LOADERS.values() for n in names}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in KNOWN_LOADERS:
+            loaders |= {a.asname or a.name for a in node.names if a.name in KNOWN_LOADERS[node.module]}
+    return loaders
+
+
+def call_name(node):
+    f = node.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
 def imported(tree, package):
     """(line, module) for every import the AST holds, at any depth, relative ones resolved
     against package (the module's package as a list of names); an import climbing above
     the package root gives '<above ...>', a dynamic one whose name is not a literal
     '<computed>', exec and eval '<exec>' and '<eval>'."""
     above = "<above %s>" % OWN
-    # each loader by its own name, and by the alias a `from <module> import` gives it
-    known = {"importlib": ("import_module", "__import__"), "builtins": ("__import__",),
-             "runpy": ("run_module", "run_path"), "pkgutil": ("resolve_name",),
-             "importlib.util": ("find_spec",)}
-    loaders = {"__import__"} | {n for names in known.values() for n in names}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module in known:
-            loaders |= {a.asname or a.name for a in node.names if a.name in known[node.module]}
+    loaders = loader_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -115,7 +130,7 @@ def imported(tree, package):
                 yield node.lineno, node.module
         elif isinstance(node, ast.Call):
             f = node.func
-            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+            name = call_name(node)
             if name in ("exec", "eval"):
                 yield node.lineno, "<%s>" % name
                 continue
@@ -143,13 +158,41 @@ def imported(tree, package):
 
 # The four environment variables the launch reads and sets, the package's name in capitals
 # then `_DEPTH`, `_MAX_TURNS`, `_MODEL` or `_CONFIG`, are an interface the session plugin
-# shares, not its package: each is masked before the check, by its whole name and no other
-# (review 1 of M2, F1: a wider mask let a name cut from a capitals word through).
-ENV_NAME = re.compile(r"\b" + SESSION_PACKAGE.upper() + r"_(?:DEPTH|MAX_TURNS|MODEL|CONFIG)\b")
+# shares, not its package. Each is masked only as a whole string constant used as it
+# stands: never the object of an attribute, a subscript, an operation, an f-string's part
+# or a loader's argument, where a name could be cut from it (review 2 of M2, B1).
+ENV_NAMES = frozenset(SESSION_PACKAGE.upper() + "_" + n for n in ("DEPTH", "MAX_TURNS", "MODEL", "CONFIG"))
 
 
 def spells_session(text):
-    return SESSION_PACKAGE in re.sub(r"[-\s]", "_", ENV_NAME.sub("", text).lower())
+    return SESSION_PACKAGE in re.sub(r"[-\s]", "_", text.lower())
+
+
+def masked_constants(tree):
+    """The string constants that are one of the four names, whole and used as they stand."""
+    loaders = loader_names(tree)
+    taken = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            taken.add(id(node.value))
+        elif isinstance(node, ast.BinOp):
+            taken |= {id(node.left), id(node.right)}
+        elif isinstance(node, ast.JoinedStr):
+            taken |= {id(v) for v in node.values}
+        elif isinstance(node, ast.Call) and call_name(node) in loaders:
+            taken |= {id(a) for a in node.args} | {id(k.value) for k in node.keywords}
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value in ENV_NAMES
+            and id(n) not in taken and n.lineno == getattr(n, "end_lineno", None)]
+
+
+def blank(text, constants):
+    """text with each constant's own characters blanked, so the line check skips them."""
+    lines = text.splitlines(True)
+    for n in constants:
+        raw = lines[n.lineno - 1].encode("utf-8")
+        raw = raw[:n.col_offset] + b" " * (n.end_col_offset - n.col_offset) + raw[n.end_col_offset:]
+        lines[n.lineno - 1] = raw.decode("utf-8", "replace")
+    return "".join(lines)
 
 
 def violations(root):
@@ -160,13 +203,17 @@ def violations(root):
         rel = os.path.relpath(path, os.path.dirname(root))
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        lines = set(n for n, line in enumerate(text.splitlines(), 1) if spells_session(line))
         if not path.endswith(".py"):
+            lines = set(n for n, line in enumerate(text.splitlines(), 1) if spells_session(line))
             out += ["%s:%d: names %s" % (rel, n, SESSION_PACKAGE) for n in sorted(lines)]
             continue
         tree = ast.parse(text, path)
+        masked = masked_constants(tree)
+        lines = set(n for n, line in enumerate(blank(text, masked).splitlines(), 1) if spells_session(line))
+        skip = {id(n) for n in masked}
         for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and spells_session(node.value):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip
+                    and spells_session(node.value)):
                 lines.add(node.lineno)
         found = []
         parts = rel[:-3].split(os.sep)
@@ -275,6 +322,23 @@ class ProbeTest(unittest.TestCase):
             with self.subTest(text=text):
                 found = self.probe(text)
                 self.assertIn("%s/probe.py:2: %s" % (OWN, names), found)
+
+    def test_a_name_derived_from_a_masked_word(self):
+        # review 2 of M2, B1: the four names are masked only as whole constants; one taken
+        # apart (attribute, subscript, operand, f-string part, a loader's argument) counts
+        names = "names %s" % SESSION_PACKAGE
+        up = SESSION_PACKAGE.upper()
+        for word in (up + "_DEPTH", up + "_MAX_TURNS", up + "_MODEL", up + "_CONFIG"):
+            for text in ("X = %r.lower()[:14]\n" % word, "X = %r[:14].lower()\n" % word,
+                         "X = (%r + '').lower()\n" % word, "X = f'%s{1}'.lower()\n" % word,
+                         "import pydoc\nX = pydoc.locate(%r.lower()[:14] + '.cli')\n" % word,
+                         "import importlib\nX = importlib.import_module(%r)\n" % word):
+                with self.subTest(text=text):
+                    found = self.probe(text)
+                    self.assertIn("%s/probe.py:%d: %s" % (OWN, text.count("\n"), names), found)
+        # whole, as a value, a key, an element or a subscript's index, it stays masked
+        self.assertEqual(self.probe("import os\nA = %r\nB = os.environ[%r]\nC = {%r: 1}\nD = (%r,)\n" % (
+            up + "_DEPTH", up + "_MODEL", up + "_CONFIG", up + "_MAX_TURNS")), [])
 
     def test_the_other_loaders_with_a_computed_name(self):
         for text in ("import runpy\nname = 'x'\nrunpy.run_module(name)\n",
