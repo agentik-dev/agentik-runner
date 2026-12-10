@@ -135,7 +135,6 @@ goes, after those reads pass, before `worktree remove`, which would refuse it. P
 here: that stays with the orchestrator.
 """
 
-import glob
 import os
 import re
 import signal
@@ -1456,12 +1455,13 @@ def resolve_repo(arg):
     if arg in ("", ".", ".."):
         raise Red("repo", 1, "%r is no repo name" % arg)
     code = os.path.expanduser("~/code")
-    if is_checkout(os.path.join(code, arg)):
-        return os.path.realpath(os.path.join(code, arg))
+    from .launch import find_checkout   # here, not at the top: the top imports the standard
+    # library alone (session's test_land reads it); a checkout directly in ~/code, by real path
+    direct, _, found = find_checkout([code], [arg], lambda base, name: os.path.realpath(
+        os.path.join(base, name)) if is_checkout(os.path.join(base, name)) else None)
+    if direct is not None:
+        return direct
     below = os.path.join(code, "*", arg)
-    found = sorted({os.path.realpath(p) for p in
-                    glob.glob(os.path.join(glob.escape(code), "*", glob.escape(arg)))
-                    if is_checkout(p)})
     if len(found) == 1:
         return found[0]
     raise Red("repo", 1, "more than one checkout at %s: %s" % (below, ", ".join(found)) if found

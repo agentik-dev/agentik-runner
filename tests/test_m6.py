@@ -9,7 +9,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from agentik_runner import land
+from pathlib import Path
+
+from agentik_runner import land, launch
 
 
 class FakeChild:
@@ -106,6 +108,73 @@ class Makefiles(unittest.TestCase):
                 tree = self.tree({"Makefile": line + "\n"})
                 self.assertTrue(land.has_target(tree, "stamp"))
                 self.assertTrue(land.stamps(tree))
+
+
+class FindCheckout(unittest.TestCase):
+    """M6-R4 (F8): the one lookup of a name in a code folder, else one checkout a folder below;
+    each caller's rule is its `direct` argument."""
+
+    def setUp(self):
+        self.root = Path(os.path.realpath(tempfile.mkdtemp(prefix="m6-find-")))
+        self.addCleanup(shutil.rmtree, str(self.root))
+        self.a, self.b = self.root / "a", self.root / "b"
+
+    def mk(self, path, git=False):
+        path.mkdir(parents=True)
+        if git:
+            (path / ".git").mkdir()
+        return path
+
+    @staticmethod
+    def plugin_rule(base, name):     # resolve_plugin's: any folder of the name, as it stands
+        return base / name if (base / name).is_dir() else None
+
+    @staticmethod
+    def repo_rule(base, name):       # resolve_repo's: a checkout alone, by its real path
+        path = os.path.join(base, name)
+        return os.path.realpath(path) if land.is_checkout(path) else None
+
+    def test_the_plugin_rule_names_first_then_folders(self):
+        self.mk(self.b / "x")
+        self.mk(self.a / "y")
+        self.assertEqual(launch.find_checkout([self.a, self.b], ["x", "y"], self.plugin_rule),
+                         (self.b / "x", None, []))
+
+    def test_below_the_first_folder_alone(self):
+        self.mk(self.a / "tree" / "x", git=True)
+        self.mk(self.b / "tree" / "z", git=True)
+        self.mk(self.a / "plain" / "w")                  # no .git: no checkout
+        find = launch.find_checkout
+        self.assertEqual(find([self.a, self.b], ["z"], self.plugin_rule), (None, None, []))
+        self.assertEqual(find([self.a, self.b], ["w"], self.plugin_rule), (None, None, []))
+        self.assertEqual(find([self.a, self.b], ["x"], self.plugin_rule),
+                         (None, (self.a, "x"), [str(self.a / "tree" / "x")]))
+
+    def test_the_first_name_with_a_checkout_below_gives_all_of_its_checkouts(self):
+        self.mk(self.a / "t2" / "x", git=True)
+        self.mk(self.a / "t1" / "x", git=True)
+        self.mk(self.a / "t3" / "y", git=True)
+        self.assertEqual(launch.find_checkout([self.a], ["v", "x", "y"], self.plugin_rule),
+                         (None, (self.a, "x"),
+                          [str(self.a / "t1" / "x"), str(self.a / "t2" / "x")]))
+
+    def test_a_name_with_a_separator_is_not_read_below(self):
+        self.mk(self.a / "q" / "t1" / "x", git=True)
+        self.assertEqual(launch.find_checkout([self.a], ["t1/x"], lambda base, name: None),
+                         (None, None, []))
+
+    def test_the_repo_rule_takes_a_checkout_alone_directly(self):
+        self.mk(self.a / "x")                            # a folder, no checkout
+        self.mk(self.a / "tree" / "x", git=True)
+        self.mk(self.a / "y", git=True)
+        code = str(self.a)
+        self.assertEqual(launch.find_checkout([code], ["x"], self.repo_rule),
+                         (None, (code, "x"), [str(self.a / "tree" / "x")]))
+        self.assertEqual(launch.find_checkout([code], ["y"], self.repo_rule),
+                         (str(self.a / "y"), None, []))
+
+    def test_no_folder_finds_nothing(self):
+        self.assertEqual(launch.find_checkout([], ["x"], self.plugin_rule), (None, None, []))
 
 
 if __name__ == "__main__":
