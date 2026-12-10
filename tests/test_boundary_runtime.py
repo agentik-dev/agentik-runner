@@ -79,6 +79,20 @@ class GuardProbeTest(unittest.TestCase):
         "functools.partial": "import functools, importlib; functools.partial(importlib.import_module, NAME)()",
     }
 
+    # Review 2 of M2's eight forms that reached a name cut from a masked word: each imports
+    # the package itself, which the plain run asserts.
+    IMPORTING = {
+        "pydoc.locate": "import pydoc; pydoc.locate(NAME + '.mod')",
+        "pkgutil.get_data": "import pkgutil; pkgutil.get_data(NAME, 'mod.py')",
+        "importlib.resources.files": "import importlib.resources as r; r.files(NAME)",
+        "a builtins __dict__ subscript": "import builtins; builtins.__dict__['__import__'](NAME)",
+        "vars of importlib": "import importlib; vars(importlib)['import_module'](NAME)",
+        "a pickle global": "import pickle; pickle.loads(('c' + NAME + '.mod\\nVALUE\\n.').encode())",
+        "mock.patch": "from unittest import mock; mock.patch(NAME + '.mod.VALUE', 3).start()",
+        "pkgutil.find_loader": "import pkgutil, warnings; warnings.simplefilter('ignore'); "
+                               "pkgutil.find_loader(NAME + '.mod')",
+    }
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="guard-test-")
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -94,6 +108,16 @@ class GuardProbeTest(unittest.TestCase):
         for label, code in sorted(self.PROBES.items()):
             with self.subTest(probe=label):
                 plain = interpreter(prelude + code, guarded=False)
+                self.assertEqual(plain.returncode, 0, plain.stderr)
+                stopped = interpreter(prelude + code)
+                self.assertNotEqual(stopped.returncode, 0, stopped.stdout)
+                self.assertIn("boundary:", stopped.stderr)
+
+    def test_the_guard_stops_each_form_of_review_2(self):
+        prelude = "import os, sys\nNAME = 'claude' + '_session'\nTMP = %r\nsys.path.insert(0, TMP)\n" % self.tmp
+        for label, code in sorted(self.IMPORTING.items()):
+            with self.subTest(probe=label):
+                plain = interpreter(prelude + code + "\nassert NAME in sys.modules, 'not imported'\n", guarded=False)
                 self.assertEqual(plain.returncode, 0, plain.stderr)
                 stopped = interpreter(prelude + code)
                 self.assertNotEqual(stopped.returncode, 0, stopped.stdout)
