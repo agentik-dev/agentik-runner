@@ -10,6 +10,7 @@ tests below prove each form is caught on probe modules made in a temp copy.
 import ast
 import importlib.util
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -79,24 +80,63 @@ def files(root):
             yield os.path.join(dirpath, name)
 
 
-def imported(tree):
-    """(line, module) for every import the AST holds, at any depth; relative imports as '.'."""
+def resolve(package, level, module):
+    """A relative import's absolute name, or None where it climbs above the package root."""
+    if level - 1 >= len(package):
+        return None
+    base = package[:len(package) - (level - 1)]
+    return ".".join(base + ([module] if module else []))
+
+
+def imported(tree, package):
+    """(line, module) for every import the AST holds, at any depth, relative ones resolved
+    against package (the module's package as a list of names); an import climbing above
+    the package root gives '<above ...>', a dynamic one whose name is not a literal
+    '<computed>', exec and eval '<exec>' and '<eval>'."""
+    above = "<above %s>" % OWN
+    loaders = {"__import__", "import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
+            loaders |= {a.asname or a.name for a in node.names if a.name in ("import_module", "__import__")}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield node.lineno, alias.name
         elif isinstance(node, ast.ImportFrom):
-            yield node.lineno, "." if node.level else node.module
+            if node.level:
+                yield node.lineno, resolve(package, node.level, node.module) or above
+            else:
+                yield node.lineno, node.module
         elif isinstance(node, ast.Call):
             f = node.func
-            dynamic = (isinstance(f, ast.Name) and f.id == "__import__") or (
-                isinstance(f, ast.Attribute) and f.attr == "import_module")
-            if dynamic:
-                arg = node.args[0] if node.args else None
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    yield node.lineno, "." if arg.value.startswith(".") else arg.value
-                else:
-                    yield node.lineno, "<computed>"
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+            if name in ("exec", "eval"):
+                yield node.lineno, "<%s>" % name
+                continue
+            if isinstance(f, ast.Call) and isinstance(f.func, ast.Name) and f.func.id == "getattr":
+                yield node.lineno, "<computed>"
+                continue
+            if name not in loaders:
+                continue
+            arg = node.args[0] if node.args else None
+            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                yield node.lineno, "<computed>"
+                continue
+            text = arg.value
+            dots = len(text) - len(text.lstrip("."))
+            if not dots:
+                yield node.lineno, text
+                continue
+            anchor = node.args[1] if len(node.args) > 1 else None
+            anchor = next((k.value for k in node.keywords if k.arg == "package"), anchor)
+            if isinstance(anchor, ast.Constant) and isinstance(anchor.value, str):
+                yield node.lineno, resolve(anchor.value.split("."), dots, text[dots:]) or above
+            else:
+                yield node.lineno, "<computed>"
+
+
+def spells_session(text):
+    return SESSION_PACKAGE in re.sub(r"[-\s]", "_", text.lower())
 
 
 def violations(root):
@@ -107,17 +147,24 @@ def violations(root):
         rel = os.path.relpath(path, os.path.dirname(root))
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
-        for n, line in enumerate(text.splitlines(), 1):
-            if SESSION_PACKAGE in line:
-                out.append("%s:%d: names %s" % (rel, n, SESSION_PACKAGE))
+        lines = set(n for n, line in enumerate(text.splitlines(), 1) if spells_session(line))
         if not path.endswith(".py"):
+            out += ["%s:%d: names %s" % (rel, n, SESSION_PACKAGE) for n in sorted(lines)]
             continue
-        for line, module in imported(ast.parse(text, path)):
-            if module == ".":
-                continue
-            top = module.split(".")[0]
-            if top not in allowed:
-                out.append("%s:%d: imports %s" % (rel, line, module))
+        tree = ast.parse(text, path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and spells_session(node.value):
+                lines.add(node.lineno)
+        found = []
+        parts = rel[:-3].split(os.sep)
+        package = parts if parts[-1] != "__init__" else parts[:-1]
+        package = package[:-1] if parts[-1] != "__init__" else package
+        for line, module in imported(tree, package):
+            if spells_session(module):
+                lines.add(line)
+            if module.split(".")[0] not in allowed:
+                found.append("%s:%d: imports %s" % (rel, line, module))
+        out += ["%s:%d: names %s" % (rel, n, SESSION_PACKAGE) for n in sorted(lines)] + found
     return out
 
 
@@ -194,6 +241,40 @@ class ProbeTest(unittest.TestCase):
     def test_the_session_name_in_a_data_file(self):
         self.assertEqual(self.probe("%s\n" % SESSION_PACKAGE, name="notes.txt"),
                          ["%s/notes.txt:1: names %s" % (OWN, SESSION_PACKAGE)])
+
+    def test_relative_imports_that_climb_out(self):
+        above = "imports <above %s>" % OWN
+        for text in ("from .. import sibling\n", "from ..otherpkg import thing\n",
+                     "import importlib\nm = importlib.import_module('..otherpkg', 'agentik_runner')\n"):
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(above, found[0])
+        os.remove(os.path.join(self.root, "probe.py"))
+        self.assertEqual(self.probe("from .. import __version__\nfrom ..alpha import x\n",
+                                    name=os.path.join("sub", "deep.py")), [])
+
+    def test_other_dynamic_forms(self):
+        cases = {
+            "from importlib import import_module as im\nm = im('yaml')\n": "imports yaml",
+            "import importlib\nm = importlib.__import__('yaml')\n": "imports yaml",
+            "import builtins\nm = builtins.__import__('yaml')\n": "imports yaml",
+            "m = getattr(__builtins__, '__import__')('yaml')\n": "imports <computed>",
+            "exec('import yaml')\n": "imports <exec>",
+            "eval('1')\n": "imports <eval>",
+        }
+        for text, line in cases.items():
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertTrue(found and all(line in f for f in found), found)
+
+    def test_any_spelling_of_the_session_package(self):
+        names = "names %s" % SESSION_PACKAGE
+        for text in ("X = 'claude' '_session'\n", "X = 'claude-session'\n", "X = 'Claude_Session'\n",
+                     "m = __import__('%s.land')\n" % SESSION_PACKAGE):
+            with self.subTest(text=text):
+                found = self.probe(text)
+                self.assertTrue(any(names in f for f in found), found)
 
     def test_stdlib_and_own_imports_pass(self):
         self.assertEqual(self.probe(
