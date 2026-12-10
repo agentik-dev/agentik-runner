@@ -281,6 +281,52 @@ class VendorTest(unittest.TestCase):
         sha = self.commit(self.core, "link")
         self.assertRefused("--rev", sha, self.consumer)
 
+    def test_whole_tree_with_subpackages_and_data_files(self):
+        self.write(os.path.join(self.core, "agentik_runner", "sub", "__init__.py"), "")
+        self.write(os.path.join(self.core, "agentik_runner", "sub", "deep.py"), BETA)
+        self.write(os.path.join(self.core, "agentik_runner", "py.typed"), "")
+        second = self.commit(self.core, "tree")
+        self.assertEqual(self.vendor(self.consumer).returncode, 0)
+        self.assertEqual(self.read(FOLDER, "sub", "deep.py"), BETA)
+        self.assertTrue(os.path.isfile(self.path(FOLDER, "py.typed")))
+        self.assertEqual(self.vendor("--check", self.consumer).returncode, 0)
+        self.assertIn("plugin/lib/agentik_runner/sub/deep.py", self.read(LIST))
+        s = subprocess.run(["shasum", "-a", "256", "-c", LIST], cwd=self.consumer, stdout=subprocess.PIPE)
+        self.assertEqual(s.returncode, 0)
+        os.remove(self.path(FOLDER, "sub", "deep.py"))
+        self.write(self.path(FOLDER, "notes.txt"), "x")
+        r = self.vendor("--check", self.consumer)
+        self.assertEqual(r.stdout.splitlines(), ["behind plugin/lib/agentik_runner/sub/deep.py",
+                                                 "extra plugin/lib/agentik_runner/notes.txt"])
+        self.assertEqual(self.vendor("--rev", self.sha, self.consumer).returncode, 0)
+        self.assertFalse(os.path.exists(self.path(FOLDER, "sub", "deep.py")))
+        self.assertFalse(os.path.exists(self.path(FOLDER, "notes.txt")))
+        self.assertEqual(self.vendor("--check", "--rev", self.sha, self.consumer).returncode, 0)
+
+    def test_refuses_a_tree_entry_it_does_not_copy(self):
+        for rel in ("PIN", os.path.join("__pycache__", "x.pyc")):
+            with self.subTest(rel=rel):
+                path = os.path.join(self.core, "agentik_runner", rel)
+                self.write(path, "x")
+                sha = self.commit(self.core, rel)
+                r = self.assertRefused("--rev", sha, self.consumer)
+                self.assertIn(rel.split(os.sep)[0], r.stderr)
+                os.remove(path)
+                self.commit(self.core, "drop")
+        os.symlink("../README.md", os.path.join(self.core, "agentik_runner", "data.txt"))
+        sha = self.commit(self.core, "link")
+        self.assertIn("data.txt", self.assertRefused("--rev", sha, self.consumer).stderr)
+
+    def test_refuses_a_link_in_a_subfolder(self):
+        self.write(os.path.join(self.core, "agentik_runner", "sub", "deep.py"), BETA)
+        self.commit(self.core, "sub")
+        os.makedirs(self.path(FOLDER))
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, self.path(FOLDER, "sub"))
+        self.assertRefused(self.consumer)
+        self.assertRefused("--check", self.consumer)
+
     # -- the check
 
     def check(self, *args):

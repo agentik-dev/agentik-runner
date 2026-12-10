@@ -4,12 +4,12 @@
     scripts/vendor [--rev <commit>] <consumer>
     scripts/vendor --check [--rev <commit>] <consumer>
 
-Reads each .py of agentik_runner/ from a commit of this repository as its
+Reads every file of agentik_runner/, at any depth, from a commit of this repository as its
 blob (`git ls-tree`, `git cat-file`), never from files on disk, so an uncommitted edit is never
 copied. --rev defaults to refs/heads/main of this repository. Writes them into
 <consumer>/plugin/lib/agentik_runner/, mode 644, with PIN, one line
 `agentik-runner <version> <full sha>`, the version read from that commit's
-__init__.py; removes a .py there the commit lacks; and writes
+__init__.py; removes a file there the commit lacks; and writes
 <consumer>/scripts/runner.sha256 in `shasum -a 256 -c` form: every file of the
 folder, PIN included, sorted, paths from the consumer's root. A file whose
 bytes already match is left as it is. Bytecode (__pycache__) is never read,
@@ -18,7 +18,7 @@ listed or removed.
 --check writes nothing: `unreadable <path>` for a file it cannot read, `behind <path>` for a file that is absent, differs
 from the commit's or is not mode 644 (the list itself when a digest it holds differs from the
 commit's), `unlisted <path>` for a path the list lacks or names wrongly (no
-list: every path), `extra <path>` for a .py in the folder the commit lacks;
+list: every path), `extra <path>` for a file in the folder the commit lacks;
 unreadable first, then behind, unlisted and extra, each sorted, on stdout, exit 1. When
 everything matches, one line and exit 0.
 
@@ -116,12 +116,14 @@ def resolve_rev(core, rev):
 
 
 def read_commit(core, sha):
-    """The commit's agentik_runner/*.py as {name: bytes}: the blobs as committed.
+    """The commit's agentik_runner/ tree as {path below it: bytes}: the blobs as committed.
 
     git ls-tree and git cat-file read the objects themselves, so no attribute
-    (export-subst, export-ignore, a filter) changes a byte or drops a file.
+    (export-subst, export-ignore, a filter) changes a byte or drops a file. Every
+    blob at any depth is copied; an entry that is not a regular file (a link, a
+    submodule), a PIN, or bytecode is refused by name.
     """
-    r = git(core, "ls-tree", "-z", sha, "--", PACKAGE + "/")
+    r = git(core, "ls-tree", "-r", "-z", sha, "--", PACKAGE + "/")
     if r.returncode != 0:
         raise Refusal("vendor: commit %s cannot be read" % sha)
     files = {}
@@ -131,10 +133,11 @@ def read_commit(core, sha):
         meta, _, path = entry.partition("\t")
         mode, kind, obj = meta.split()
         name = path[len(PACKAGE) + 1:]
-        if not name.endswith(".py"):
-            continue
         if kind != "blob" or mode not in ("100644", "100755"):
-            raise Refusal("vendor: %s in commit %s is not a regular file" % (path, sha))
+            raise Refusal("vendor: %s in commit %s is not a regular file; it is not copied" % (path, sha))
+        if name == "PIN" or "__pycache__" in name.split("/") or name.endswith(".pyc"):
+            raise Refusal("vendor: %s in commit %s is a name vendor writes or skips; it is not copied"
+                          % (path, sha))
         b = git(core, "cat-file", "blob", obj)
         if b.returncode != 0:
             raise Refusal("vendor: %s in commit %s cannot be read" % (path, sha))
@@ -177,11 +180,18 @@ def expected(files, version, sha):
 
 
 def present(top):
-    """The .py files in the consumer's folder, as relative paths."""
+    """Every file in the consumer's folder at any depth, as relative paths; bytecode
+    folders are skipped, and a link to a folder is listed so the guard refuses it."""
     folder = os.path.join(top, FOLDER)
     if not os.path.isdir(folder):
         return []
-    return sorted(FOLDER + "/" + n for n in os.listdir(folder) if n.endswith(".py"))
+    out = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        rel = os.path.relpath(dirpath, top).replace(os.sep, "/")
+        out += [rel + "/" + d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
+        dirnames[:] = [d for d in dirnames if d != "__pycache__" and not os.path.islink(os.path.join(dirpath, d))]
+        out += [rel + "/" + n for n in filenames]
+    return sorted(out)
 
 
 def regular_or_absent(top, rel):
@@ -200,6 +210,11 @@ def read_bytes(top, rel):
 
 def guard(top, want):
     for rel in sorted(set(want) | set(present(top)) | {LIST}):
+        parts = rel.split("/")
+        for k in range(len(FOLDER.split("/")) + 1, len(parts)):
+            d = os.path.join(top, *parts[:k])
+            if os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)):
+                raise Refusal("vendor: %s is not a folder (a link or a file); nothing written" % d)
         regular_or_absent(top, rel)
 
 
