@@ -57,7 +57,10 @@ def plugin_search() -> list[Path]:
     """The folders resolve_plugin searches, in order."""
     if PLUGIN_SEARCH is not None:
         return list(PLUGIN_SEARCH)
-    home = Path.home()
+    try:
+        home = Path.home()
+    except RuntimeError:  # no home to read (HOME='~' on 3.12): no default folder
+        return []
     if not home.is_absolute():
         # a relative HOME would search under the current folder: no default folder then
         return []

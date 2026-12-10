@@ -297,6 +297,16 @@ class ResolvePlugin(Base):
                         self.assertEqual(l.warnings, ["plugin %r not found; skipping" % name])
 
 
+    def test_fix2_n2_no_home_gives_no_search_folder(self):
+        # review 2 of M2, N2: HOME='~' makes Path.home() raise RuntimeError on 3.12
+        self.patch(mock.patch.object(launch, "PLUGIN_SEARCH", IMPORTED_SEARCH))
+        with mock.patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            self.assertEqual(launch.plugin_search(), [])
+            self.assertIsNone(launch.resolve_plugin("p"))
+            l = launch.build(Cfg(plugins=["p"]))
+            self.assertEqual(l.warnings, ["plugin 'p' not found; skipping"])
+
+
 class Process(Base):
     def test_scrub(self):
         env = {k: "1" for k in launch.SCRUB}
