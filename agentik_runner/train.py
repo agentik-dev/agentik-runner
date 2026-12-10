@@ -221,7 +221,6 @@ def merge_car(scratch, car, ours, stamped):
         raise land.Red("merge", code, "git checkout exit %d in %s" % (code, scratch))
     note("merge: %s into %s in %s" % (car.copy, ours, scratch))
     land.merge(scratch, car.copy, car.message)
-    land.STANDS = ""        # the scratch's merge is no main's
     new = head_of(scratch)
     if stamped and land.read(scratch, "rev-parse", new + "^{tree}")[1] != \
             land.read(scratch, "rev-parse", car.copy + "^{tree}")[1]:
