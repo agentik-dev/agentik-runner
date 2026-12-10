@@ -295,14 +295,18 @@ def refused(log, begin):
 
 def settle(child):
     """A cut reached the group, so the child has its signal: give it a second to clean up its
-    locks, and only then push. The grace is 5 s and the abort has to fit in it."""
+    locks, and only then push. The grace is 5 s and the abort has to fit in it, so the wait after
+    the kill is bounded at 2 s too (F14): a child still there is noted and left."""
     for push in (child.terminate, child.kill):
         try:
             child.wait(1)
             return
         except subprocess.TimeoutExpired:
             push()
-    child.wait()
+    try:
+        child.wait(2)
+    except subprocess.TimeoutExpired:
+        note("cut: pid %d still runs 2 s after its kill; not waited for" % child.pid)
 
 
 def worktrees(repo):
