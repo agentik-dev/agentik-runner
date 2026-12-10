@@ -46,5 +46,29 @@ class SettleGrace(unittest.TestCase):
         self.assertEqual(child.calls, [("wait", 1)])
 
 
+class SettleBound(unittest.TestCase):
+    """M6-R2 (F14): the wait after the kill is bounded at 2 s, then one note and a return."""
+
+    def test_a_child_that_never_exits_is_left_after_the_kill(self):
+        child = FakeChild()
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            land.settle(child)
+        self.assertEqual(child.calls, [("wait", 1), ("terminate",), ("wait", 1), ("kill",),
+                                       ("wait", 2)])
+        self.assertNotIn(("wait", None), child.calls)
+        self.assertEqual(err.getvalue(), "land-step: cut: pid 4242 still runs 2 s after its "
+                                         "kill; not waited for\n")
+
+    def test_a_child_gone_after_the_kill_writes_no_note(self):
+        child = FakeChild(exits_at=2)
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            land.settle(child)
+        self.assertEqual(child.calls, [("wait", 1), ("terminate",), ("wait", 1), ("kill",),
+                                       ("wait", 2)])
+        self.assertEqual(err.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
