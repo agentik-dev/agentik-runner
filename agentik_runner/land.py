@@ -578,7 +578,7 @@ def require_sha(repo, branch, sha):
     _, head = read(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch)
     if head != full:
         raise Red("sha", note="%s's head is %s, not %s" % (branch, head, full))
-    code, _ = read(repo, "merge-base", "--is-ancestor", full, "main")
+    code, _ = read(repo, "merge-base", "--is-ancestor", full, "refs/heads/main")
     if code == 0:
         raise Red("sha", note="%s is already on main" % full)
     return full
