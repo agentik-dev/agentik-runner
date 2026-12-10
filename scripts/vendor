@@ -15,8 +15,8 @@ folder, PIN included, sorted, paths from the consumer's root. A file whose
 bytes already match is left as it is. Bytecode (__pycache__) is never read,
 listed or removed.
 
---check writes nothing: `unreadable <path>` for a file it cannot read, `behind <path>` for a file that is absent or differs
-from the commit's (the list itself when a digest it holds differs from the
+--check writes nothing: `unreadable <path>` for a file it cannot read, `behind <path>` for a file that is absent, differs
+from the commit's or is not mode 644 (the list itself when a digest it holds differs from the
 commit's), `unlisted <path>` for a path the list lacks or names wrongly (no
 list: every path), `extra <path>` for a .py in the folder the commit lacks;
 unreadable first, then behind, unlisted and extra, each sorted, on stdout, exit 1. When
@@ -260,18 +260,26 @@ def readable(top, rel, unreadable):
         return None
 
 
+def mode_644(top, rel):
+    return stat.S_IMODE(os.lstat(os.path.join(top, rel)).st_mode) == 0o644
+
+
 def check(top, want, listing, version, sha):
     behind, unlisted, extra, unreadable = [], [], [], []
     for rel in sorted(want):
         if readable(top, rel, unreadable) != want[rel] and rel not in unreadable:
             behind.append(rel)
+        elif rel not in unreadable and not mode_644(top, rel):
+            behind.append(rel)
     have = readable(top, LIST, unreadable)
+    if have is not None and not mode_644(top, LIST):
+        behind.append(LIST)
     if have is not None:
         listed = parse_list(have)
         digests = parse_list(listing)
         unlisted = sorted(set(digests) ^ set(listed))
         stale = any(listed.get(r) not in (None, d) for r, d in digests.items())
-        if stale or (have != listing and not unlisted):
+        if (stale or (have != listing and not unlisted)) and LIST not in behind:
             behind.append(LIST)
     elif LIST not in unreadable:
         unlisted = sorted(want)

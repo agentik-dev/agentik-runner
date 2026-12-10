@@ -359,6 +359,17 @@ class VendorTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, "unreadable scripts/runner.sha256\n"))
         self.assertNotIn("Traceback", r.stderr)
 
+    def test_check_compares_mode(self):
+        self.assertEqual(self.vendor(self.consumer).returncode, 0)
+        os.chmod(self.path(FOLDER, "alpha.py"), 0o755)
+        os.chmod(self.path(LIST), 0o600)
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout.splitlines(), ["behind plugin/lib/agentik_runner/alpha.py",
+                                                 "behind scripts/runner.sha256"])
+        self.assertEqual(self.vendor(self.consumer).returncode, 0)
+        self.assertEqual(self.check().returncode, 0)
+
     def test_check_ignores_bytecode(self):
         self.assertEqual(self.vendor(self.consumer).returncode, 0)
         r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'plugin/lib'); import agentik_runner.alpha"],
