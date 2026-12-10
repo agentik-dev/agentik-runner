@@ -1214,19 +1214,20 @@ def next_version(version):
 def branch_floor(cwd, head, ours, plan):
     """Row n610: the branch's version where the merge's plan took main's side of plugin.json's
     version line and the branch's is above main's (semver precedence), the version the stamp is
-    then given. Row n621: where the branch's version equals main's, the next above main's, so
-    two mains never share a version (the stamp keeps a version where no plugin path changed).
-    Else "", the stamp's own next above main's."""
+    then given. Row n621: where the branch's version is not above main's, equal or below, the
+    next above main's, so two mains never share a version (the stamp keeps a version where no
+    plugin path changed, and a branch below main's is at main's once main is merged into it:
+    review 1 of M5f, F1). Else "", the stamp's own next above main's."""
     mine, theirs = (version_of(lines_of(blob_at(cwd, rev, MANIFEST))) for rev in (head, ours))
     a, b = precedence(mine), precedence(theirs)
     if a is None or b is None:
         return ""
-    if a == b:
+    if a <= b:
         new = next_version(theirs)
         return new if precedence(new) is not None and precedence(new) > b else ""
     if not plan or MANIFEST not in plan["files"]:
         return ""
-    return mine if a > b else ""
+    return mine
 
 
 def do_stamp(tree, branch, given, base, floor=""):

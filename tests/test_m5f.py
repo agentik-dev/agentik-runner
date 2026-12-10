@@ -2,6 +2,7 @@
 fix: the landing's reads in a made-up repo in a temp folder (its own HOME and git identity)."""
 
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -113,6 +114,60 @@ class EqualVersion(unittest.TestCase):
     def test_the_floor(self):
         self.assertEqual(land.next_version("2.0.0-alpha.299"), "2.0.0-alpha.300")
         self.assertEqual(land.next_version("0.1.9"), "0.1.10")
+
+
+MANIFEST = "plugin/.claude-plugin/plugin.json"
+TRAIN = ("import sys\n"
+         "from agentik_runner import train\n"
+         "sys.exit(train.main(sys.argv[1:]))\n")
+
+
+def manifest(version):
+    return '{\n  "name": "pear",\n  "version": "%s"\n}\n' % version
+
+
+def below(branch="feat"):
+    """Main at 0.1.0 with a stamp target, the branch cut there; the test then steps main to
+    0.1.1 (another row landed while the branch was built)."""
+    s = Scratch(makefile=STAMP_MAKEFILE, branch=branch)
+    os.makedirs(os.path.join(s.repo, "plugin", ".claude-plugin"))
+    s.commit(s.repo, "the plugin", {MANIFEST: manifest("0.1.0"), "stamp.sh": STAMP_SH})
+    s.git(s.tree, "merge", "-q", "--ff-only", "main")
+    return s
+
+
+class BelowVersion(unittest.TestCase):
+    """M5f-R6b (review 1, F1): a branch whose version is not above main's, below as well as
+    equal, lands with the next version after main's, on the single landing's road and a
+    train car's alike."""
+
+    def test_a_branch_below_main_s_version_lands_above_it(self):
+        s = below()
+        self.addCleanup(s.close)
+        s.commit(s.repo, "main's own step", {MANIFEST: manifest("0.1.1")})
+        sha = s.work({"d.txt": "doc\n"})
+        p = s.land(sha)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(s.git(s.repo, "show", "main:" + MANIFEST), manifest("0.1.2").strip())
+
+    def test_train_cars_below_main_s_version_land_above_it(self):
+        s = below("one")
+        self.addCleanup(s.close)
+        two = os.path.join(s.top, "tree-two")
+        s.git(s.repo, "worktree", "add", "-q", "-b", "two", two)
+        message2 = os.path.join(s.top, "merge-two")
+        with open(message2, "w") as fh:
+            fh.write("Merge two: the second change\n")
+        s.commit(s.repo, "main's own step", {MANIFEST: manifest("0.1.1")})
+        one = s.work({"d.txt": "doc\n"})
+        second = s.commit(two, "the second", {"e.txt": "doc\n"})
+        p = subprocess.run([sys.executable, "-c", TRAIN, s.repo, "one", one, s.message,
+                            "two", second, message2], cwd=s.top, env=s.env,
+                           capture_output=True, text=True, timeout=90)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual([s.git(s.repo, "show", rev + ":" + MANIFEST)
+                          for rev in ("main^1", "main")],
+                         [manifest("0.1.2").strip(), manifest("0.1.3").strip()])
 
 
 class PlainKept(unittest.TestCase):
