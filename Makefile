@@ -5,7 +5,9 @@
 # a red under either is the target's red. Records are out (`agentik records`).
 
 FLOOR ?= /usr/bin/python3
-PY312 ?= $(shell for p in "$$(command -v python3.12 2>/dev/null)" "$$(uv python find 3.12 2>/dev/null)"; do [ -n "$$p" ] && "$$p" -c '' >/dev/null 2>&1 && { echo "$$p"; break; }; done)
+ifndef PY312
+PY312 := $(shell for p in "$$(command -v python3.12 2>/dev/null)" "$$(uv python find 3.12 2>/dev/null)"; do [ -n "$$p" ] && "$$p" -c '' >/dev/null 2>&1 && { echo "$$p"; break; }; done)
+endif
 # compileall skips a file whose name lacks .py, so scripts/vendor is compiled by name too.
 COMPILE_VENDOR = -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' scripts/vendor
 
