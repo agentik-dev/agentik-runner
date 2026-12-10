@@ -270,7 +270,7 @@ class ProbeTest(unittest.TestCase):
 
     def test_any_spelling_of_the_session_package(self):
         names = "names %s" % SESSION_PACKAGE
-        for text in ("X = 'claude' '_session'\n", "X = 'claude-session'\n", "X = 'Claude_Session'\n",
+        for text in ("X = 'claude' '_session'\n", "X = '%s'\n" % SESSION_PACKAGE.replace("_", "-"), "X = 'Claude_Session'\n",
                      "m = __import__('%s.land')\n" % SESSION_PACKAGE):
             with self.subTest(text=text):
                 found = self.probe(text)
