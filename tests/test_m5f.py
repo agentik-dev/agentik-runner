@@ -62,5 +62,26 @@ class Spelling(unittest.TestCase):
                          {"land.py": [], "train.py": []})
 
 
+class SignalStatus(unittest.TestCase):
+    """M5f-R5 (F9): one helper for "a signal N reads 128 + N", process's; land's `run` calls it."""
+
+    def test_the_helper(self):
+        from agentik_runner import process
+        self.assertEqual([process._status(rc) for rc in (-9, -15, 0, 3, None)],
+                         [137, 143, 0, 3, None])
+
+    def test_land_run_calls_it(self):
+        from agentik_runner import process
+        seen = []
+
+        def status(rc):
+            seen.append(rc)
+            return 128 - rc if rc < 0 else rc
+        with mock.patch.object(process, "_status", status):
+            code = land.run(os.getcwd(), sys.executable, "-c",
+                            "import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        self.assertEqual((code, seen), (143, [-15]))
+
+
 if __name__ == "__main__":
     unittest.main()
