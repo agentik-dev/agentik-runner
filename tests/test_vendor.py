@@ -102,8 +102,11 @@ class VendorTest(unittest.TestCase):
                 elif os.path.isdir(p):
                     out[rel] = ("dir",)
                 else:
-                    with open(p, "rb") as f:
-                        out[rel] = ("file", f.read(), os.stat(p).st_mode & 0o777)
+                    try:
+                        with open(p, "rb") as f:
+                            out[rel] = ("file", f.read(), os.stat(p).st_mode & 0o777)
+                    except PermissionError:
+                        out[rel] = ("unreadable", os.stat(p).st_mode & 0o777)
         return out
 
     def assertRefused(self, *args, top=None):
@@ -342,6 +345,19 @@ class VendorTest(unittest.TestCase):
         self.assertEqual(self.vendor(self.consumer).returncode, 0)
         self.assertFalse(os.path.exists(self.path(FOLDER, "old.py")))
         self.assertEqual(self.check().returncode, 0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
+    def test_check_names_an_unreadable_file(self):
+        self.assertEqual(self.vendor(self.consumer).returncode, 0)
+        os.chmod(self.path(FOLDER, "alpha.py"), 0)
+        r = self.check()
+        self.assertEqual((r.returncode, r.stdout), (1, "unreadable plugin/lib/agentik_runner/alpha.py\n"))
+        self.assertNotIn("Traceback", r.stderr)
+        os.chmod(self.path(FOLDER, "alpha.py"), 0o644)
+        os.chmod(self.path(LIST), 0)
+        r = self.check()
+        self.assertEqual((r.returncode, r.stdout), (1, "unreadable scripts/runner.sha256\n"))
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_check_ignores_bytecode(self):
         self.assertEqual(self.vendor(self.consumer).returncode, 0)

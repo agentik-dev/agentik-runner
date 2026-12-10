@@ -15,11 +15,11 @@ folder, PIN included, sorted, paths from the consumer's root. A file whose
 bytes already match is left as it is. Bytecode (__pycache__) is never read,
 listed or removed.
 
---check writes nothing: `behind <path>` for a file that is absent or differs
+--check writes nothing: `unreadable <path>` for a file it cannot read, `behind <path>` for a file that is absent or differs
 from the commit's (the list itself when a digest it holds differs from the
 commit's), `unlisted <path>` for a path the list lacks or names wrongly (no
 list: every path), `extra <path>` for a .py in the folder the commit lacks;
-behind first, then unlisted, then extra, each sorted, on stdout, exit 1. When
+unreadable first, then behind, unlisted and extra, each sorted, on stdout, exit 1. When
 everything matches, one line and exit 0.
 
 Exit 2, with nothing written and nothing on stdout: usage; a consumer that is
@@ -249,23 +249,34 @@ def parse_list(data):
     return listed
 
 
+def readable(top, rel, unreadable):
+    """The file's bytes, or None when it is absent; an unreadable one is noted and gives None."""
+    if not regular_or_absent(top, rel):
+        return None
+    try:
+        return read_bytes(top, rel)
+    except OSError:
+        unreadable.append(rel)
+        return None
+
+
 def check(top, want, listing, version, sha):
-    behind, unlisted, extra = [], [], []
+    behind, unlisted, extra, unreadable = [], [], [], []
     for rel in sorted(want):
-        if not regular_or_absent(top, rel) or read_bytes(top, rel) != want[rel]:
+        if readable(top, rel, unreadable) != want[rel] and rel not in unreadable:
             behind.append(rel)
-    if regular_or_absent(top, LIST):
-        have = read_bytes(top, LIST)
+    have = readable(top, LIST, unreadable)
+    if have is not None:
         listed = parse_list(have)
         digests = parse_list(listing)
         unlisted = sorted(set(digests) ^ set(listed))
         stale = any(listed.get(r) not in (None, d) for r, d in digests.items())
         if stale or (have != listing and not unlisted):
             behind.append(LIST)
-    else:
+    elif LIST not in unreadable:
         unlisted = sorted(want)
     extra = [rel for rel in present(top) if rel not in want]
-    lines = ["behind " + r for r in sorted(behind)] + ["unlisted " + r for r in unlisted] \
+    lines = ["unreadable " + r for r in sorted(unreadable)] + ["behind " + r for r in sorted(behind)] + ["unlisted " + r for r in unlisted] \
         + ["extra " + r for r in extra]
     if lines:
         print("\n".join(lines))
